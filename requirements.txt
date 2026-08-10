@@ -1,5 +1,4 @@
 google-genai>=1.32.0
-google-api-core
 requests
 trafilatura
 beautifulsoup4
@@ -7,4 +6,5 @@ lxml
 rich>=13.0.0
 prompt_toolkit>=3.0.0
 pykokoro
-soundfile
+sounddevice
+faster-whisper

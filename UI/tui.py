@@ -26,7 +26,7 @@ from assistant import Assistant  # noqa: E402
 
 HISTORY_FILE = ROOT / ".jarvis_history"
 BUBBLE_RATIO = 0.52
-INVALIDATE_INTERVAL_S = 0.016
+INVALIDATE_INTERVAL_S = 0.05
 
 _CMDS = {"/exit", "/quit", "/clear", "/new", "/help"}
 
@@ -383,6 +383,8 @@ def build_app(jarvis: Assistant) -> Application:
     def _hist_fwd(event):
         input_buf.history_forward(count=1)
 
+    input_window = Window(content=BufferControl(buffer=input_buf), height=1, style="class:pbar", dont_extend_height=True)
+
     layout = Layout(
         HSplit([
             Window(content=FormattedTextControl(get_header), height=1, style="class:header"),
@@ -390,11 +392,11 @@ def build_app(jarvis: Assistant) -> Application:
             Window(height=1, char="─", style="class:sep"),
             VSplit([
                 Window(content=FormattedTextControl(lambda: [("class:glyph", "  › ")]), width=5, height=1, style="class:pbar", dont_extend_height=True),
-                Window(content=BufferControl(buffer=input_buf), height=1, style="class:pbar", dont_extend_height=True),
+                input_window,
             ]),
             Window(content=FormattedTextControl(get_status), height=1, style="class:status"),
         ]),
-        focused_element=Window(content=BufferControl(buffer=input_buf), height=1),
+        focused_element=input_window,
     )
 
     style = Style.from_dict({

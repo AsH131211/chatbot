@@ -1,6 +1,8 @@
 import requests
 import trafilatura
 from bs4 import BeautifulSoup, Tag
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from typing import Optional
 
 _HEADERS = {
@@ -15,6 +17,15 @@ _NOISE_TAGS = [
 ]
 
 _MIN_LENGTH = 150
+
+_session = requests.Session()
+_session.headers.update(_HEADERS)
+for scheme in ("https://", "http://"):
+    _session.mount(scheme, HTTPAdapter(
+        max_retries=Retry(total=1, backoff_factor=0.1, status_forcelist=[429, 502, 503]),
+        pool_connections=4,
+        pool_maxsize=8,
+    ))
 
 
 def _table_to_text(table: Tag) -> str:
@@ -33,10 +44,8 @@ def _bs4_extract(html: str) -> str:
     soup = BeautifulSoup(html, "lxml")
     for tag in soup.find_all(_NOISE_TAGS):
         tag.decompose()
-
     parts: list[str] = []
     seen: set[str] = set()
-
     for el in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "dt", "dd", "table"]):
         name = el.name
         if name.startswith("h"):
@@ -54,7 +63,6 @@ def _bs4_extract(html: str) -> str:
             if len(text) > 25 and text not in seen:
                 seen.add(text)
                 parts.append(text)
-
     return "\n".join(parts).strip()
 
 
@@ -70,24 +78,16 @@ def _is_poor(text: str) -> bool:
 
 def fetch_url(url: str) -> str:
     try:
-        resp = requests.get(url, headers=_HEADERS, timeout=10)
+        resp = _session.get(url, timeout=(5, 8))
         resp.raise_for_status()
         html = resp.text
-
         traf: Optional[str] = trafilatura.extract(
-            html,
-            include_links=False,
-            include_images=False,
-            include_tables=True,
-            favor_precision=False,
-            no_fallback=False,
+            html, include_links=False, include_images=False,
+            include_tables=True, favor_precision=False, no_fallback=False,
         )
-
         if not _is_poor(traf or ""):
             return traf
-
         bs = _bs4_extract(html)
         return bs if bs and len(bs) >= len(traf or "") else (traf or "")
-
     except Exception:
         return ""
