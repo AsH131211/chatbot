@@ -1,7 +1,7 @@
 from typing import Generator
 
 from router import choose_provider, Provider
-from providers.local import ask_local, stream_local
+from providers.nemotron import ask_nemotron, stream_nemotron
 from providers.realtime import ask_realtime
 
 
@@ -70,9 +70,9 @@ def _prepare(messages) -> tuple[list, Provider]:
 
 def chat(messages) -> str:
     messages, _ = _prepare(messages)
-    return ask_local(messages)
+    return ask_nemotron(messages)
 
 
 def stream_chat(messages) -> Generator[str, None, None]:
     messages, _ = _prepare(messages)
-    yield from stream_local(messages)
+    yield from stream_nemotron(messages)

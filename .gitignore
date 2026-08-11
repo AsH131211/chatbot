@@ -37,6 +37,7 @@ config.local.py
 
 # Runtime data – chat history & memories
 chats/*.json
+chats/*.tmp
 memories/*.json
 !memories/default.json
 

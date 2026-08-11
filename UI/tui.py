@@ -53,8 +53,10 @@ def _bg(r, g, b): return f"\033[48;2;{r};{g};{b}m"
 _R    = "\033[0m"
 _DIM  = "\033[2m"
 _BOLD = "\033[1m"
-_BLUE = _c(74, 158, 255)
+_CYAN = _c(0, 229, 255)
+_GOLD = _c(255, 215, 0)
 _GREY = _c(200, 200, 200)
+_DIM_CYAN = _c(0, 150, 166)
 
 
 def _size():
@@ -67,50 +69,64 @@ def _size():
 
 
 def _render_user(text: str, cols: int) -> str:
+    from rich.panel import Panel
+    from rich.align import Align
+    
     max_w = max(20, int(cols * BUBBLE_RATIO))
-    lines = []
+    wrapped_lines = []
     for para in text.splitlines():
-        lines.extend(textwrap.wrap(para, width=max_w) or [""])
-    bw = min(max_w, max((len(l) for l in lines), default=1))
-    out = []
-    label = "you"
-    out.append(" " * max(0, cols - len(label) - 2) + f"{_DIM}{_GREY}{label}{_R}")
-    for line in lines:
-        cell = " " + line.ljust(bw) + " "
-        pad = max(0, cols - len(cell) - 1)
-        out.append(" " * pad + _c(200, 216, 240) + _bg(26, 47, 74) + cell + _R)
-    out.append("")
-    return "\n".join(out) + "\n"
+        wrapped_lines.extend(textwrap.wrap(para, width=max_w - 4) or [""])
+    wrapped_text = "\n".join(wrapped_lines)
+    
+    buf = io.StringIO()
+    c = RC(file=buf, force_terminal=True, width=cols, highlight=False)
+    panel = Panel(
+        wrapped_text,
+        title="you",
+        title_align="right",
+        border_style="cyan",
+        expand=False
+    )
+    c.print(Align.right(panel))
+    return buf.getvalue()
 
 
 def _render_jarvis_rich(text: str, cols: int) -> str:
+    from rich.panel import Panel
     buf = io.StringIO()
-    c = RC(file=buf, force_terminal=True, width=max(20, cols - 4), highlight=False)
-    c.print(Text("jarvis", style="dim #4a9eff"))
-    c.print(Markdown(text, code_theme="nord"))
-    c.print()
+    c = RC(file=buf, force_terminal=True, width=cols - 4, highlight=False)
+    panel = Panel(
+        Markdown(text, code_theme="nord"),
+        title="jarvis",
+        title_align="left",
+        border_style="dim cyan",
+        expand=True
+    )
+    c.print(panel)
     return buf.getvalue()
 
 
 def _render_jarvis_plain(text: str, cols: int) -> str:
-    width = max(20, cols - 4)
-    rows, _ = _size()
-    avail = max(4, rows - 4)
-    wrapped: list[str] = []
-    for para in text.splitlines():
-        wrapped.extend(textwrap.wrap(para, width=width) or [""])
-    if len(wrapped) > avail - 1:
-        wrapped = wrapped[-(avail - 1):]
-    cursor = _c(74, 158, 255) + _cur_char + _R
-    if wrapped:
-        wrapped[-1] += cursor
-    else:
-        wrapped = [cursor]
-    return f"{_DIM}{_BLUE}jarvis{_R}\n" + "\n".join(wrapped) + "\n\n"
+    from rich.panel import Panel
+    buf = io.StringIO()
+    c = RC(file=buf, force_terminal=True, width=cols - 4, highlight=False)
+    
+    cursor = _c(0, 229, 255) + _cur_char + _R
+    display_text = text + cursor
+    
+    panel = Panel(
+        display_text,
+        title="jarvis",
+        title_align="left",
+        border_style="dim cyan",
+        expand=True
+    )
+    c.print(panel)
+    return buf.getvalue()
 
 
 def _render_divider(cols: int) -> str:
-    return _c(28, 28, 28) + "─" * cols + _R + "\n\n"
+    return ""
 
 
 def _get_rendered(msg: dict, cols: int) -> str:
@@ -156,18 +172,42 @@ def get_chat() -> ANSI:
 def get_header() -> ANSI:
     _, cols = _size()
     now = datetime.now().strftime("%H:%M")
-    left = f"  {_BOLD}{_BLUE}jarvis{_R}  {_c(50,205,50)}●{_R}"
-    left_plain = "  jarvis  ●"
-    gap = max(0, cols - len(left_plain) - len(now) - 1)
-    return ANSI(left + " " * gap + f"{_DIM}{now}{_R}")
+    
+    # Left side: JARVIS System indicator
+    left = f"  {_BOLD}{_CYAN}J.A.R.V.I.S. SYSTEM v1.2{_R}  {_c(0,229,255)}●{_R}"
+    left_plain = "  J.A.R.V.I.S. SYSTEM v1.2  ●"
+    
+    # Middle: ASCII System Gauge
+    gauge_label = "  SYS_OK ["
+    gauge_blocks = "■■■■■■■■■■■■□□□"
+    gauge_suffix = "] 80%  "
+    middle_plain = gauge_label + gauge_blocks + gauge_suffix
+    
+    # Right side: Time
+    right = f"{_DIM}{_GOLD}TIME: {now}{_R}  "
+    right_plain = f"TIME: {now}  "
+    
+    # Calculate spacing
+    total_len = len(left_plain) + len(middle_plain) + len(right_plain)
+    if cols > total_len + 10:
+        gap1 = (cols - total_len) // 2
+        gap2 = cols - total_len - gap1
+        
+        # Build styled gauge
+        styled_gauge = f"  {_DIM}{_CYAN}SYS_OK{_R} [" + f"{_c(0,229,255)}■■■■■■■■■■■■{_R}{_DIM}{_CYAN}□□□{_R}" + "] " + f"{_GOLD}80%{_R}  "
+        
+        return ANSI(left + " " * gap1 + styled_gauge + " " * gap2 + right)
+    else:
+        gap = max(0, cols - len(left_plain) - len(right_plain) - 2)
+        return ANSI(left + " " * gap + right)
 
 
 def get_status() -> ANSI:
     with _lock:
         s = _status_text
     if s:
-        return ANSI(f"  {_DIM}{s}{_R}")
-    return ANSI(f"  {_DIM}ctrl-d quit  ·  ctrl-c cancel{_R}")
+        return ANSI(f"  {_GOLD}‹{_R} {_CYAN}{s}{_R} {_GOLD}›{_R}")
+    return ANSI(f"  {_GOLD}‹{_R} {_CYAN}ctrl-d{_R} {_DIM}{_CYAN}quit{_R}  ·  {_CYAN}ctrl-c{_R} {_DIM}{_CYAN}cancel{_R}  ·  {_CYAN}/new{_R} {_DIM}{_CYAN}reset{_R} {_GOLD}›{_R}")
 
 
 def _set_status(text: str):
@@ -266,8 +306,10 @@ def _friendly_error(e: Exception) -> str:
     msg = str(e)
     if "Connection refused" in msg and "8888" in msg:
         return "SearXNG is offline — start it first, then retry with /rt."
-    if "Connection refused" in msg and "8080" in msg:
-        return "Local LLM is offline — is llama-server running on port 8080?"
+    if "API Key is missing" in msg:
+        return "API Key is missing. Please set the OPENAPI_KEY environment variable."
+    if "API HTTP error" in msg or "API provider error" in msg:
+        return f"API Error: {msg}"
     if "Name resolution" in msg or "gaierror" in msg:
         return "DNS failure — no internet access from this machine."
     if "Timeout" in msg or "timed out" in msg:
@@ -400,13 +442,13 @@ def build_app(jarvis: Assistant) -> Application:
     )
 
     style = Style.from_dict({
-        "header": "bg:#070707",
-        "chat":   "bg:#070707",
-        "sep":    "bg:#070707 #181818",
-        "pbar":   "bg:#101010",
-        "glyph":  "bg:#101010 #4a9eff bold",
-        "status": "bg:#050505",
-        "":       "#c8c8c8 bg:#070707",
+        "header": "bg:#020202",
+        "chat":   "bg:#020202",
+        "sep":    "bg:#020202 #0c1a1c",
+        "pbar":   "bg:#050505",
+        "glyph":  "bg:#050505 #00e5ff bold",
+        "status": "bg:#020202",
+        "":       "#e0e0e0 bg:#020202",
     })
 
     return Application(
