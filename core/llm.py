@@ -1,8 +1,9 @@
 from typing import Generator
 
-from router import choose_provider, Provider
-from providers.nemotron import ask_nemotron, stream_nemotron
-from providers.realtime import ask_realtime
+from core.router import choose_provider, Provider
+from core.providers.nemotron import ask_nemotron, stream_nemotron
+from core.providers.gemini import ask_gemini, stream_gemini
+from core.providers.realtime import ask_realtime
 
 
 def _build_messages(messages, cleaned_prompt):
@@ -69,10 +70,16 @@ def _prepare(messages) -> tuple[list, Provider]:
 
 
 def chat(messages) -> str:
-    messages, _ = _prepare(messages)
-    return ask_nemotron(messages)
+    messages, provider = _prepare(messages)
+    if provider == Provider.NEMOTRON:
+        return ask_nemotron(messages)
+    else:
+        return ask_gemini(messages)
 
 
 def stream_chat(messages) -> Generator[str, None, None]:
-    messages, _ = _prepare(messages)
-    yield from stream_nemotron(messages)
+    messages, provider = _prepare(messages)
+    if provider == Provider.NEMOTRON:
+        yield from stream_nemotron(messages)
+    else:
+        yield from stream_gemini(messages)

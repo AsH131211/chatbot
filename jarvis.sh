@@ -7,9 +7,17 @@ PYTHON="$VENV/bin/python"
 PIP="$VENV/bin/pip"
 
 _ensure_venv() {
+    if [[ -d "$VENV" ]]; then
+        if ! grep -q "include-system-site-packages = true" "$VENV/pyvenv.cfg" 2>/dev/null; then
+            echo "  [~] Rebuilding venv with --system-site-packages for GTK support..."
+            rm -rf "$VENV"
+        fi
+    fi
+
     if [[ ! -d "$VENV" ]]; then
         echo "  [~] Creating virtual environment..."
-        python3 -m venv "$VENV"
+        python3 -m venv --system-site-packages "$VENV"
+        rm -f "$VENV/.deps_installed"
     fi
 
     if [[ ! -f "$VENV/.deps_installed" ]] || \

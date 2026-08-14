@@ -1,9 +1,9 @@
 import threading
 from typing import Generator
 
-from context import build_context
-from storage import load_chat, save_chat
-from memory import load_memory, save_memory, extract_memory
+from core.context import build_context
+from core.storage import load_chat, save_chat
+from core.memory import load_memory, save_memory, extract_memory
 
 
 class Assistant:
@@ -14,7 +14,7 @@ class Assistant:
 
     def stream(self, prompt: str) -> Generator[str, None, None]:
         self.conversation.append({"role": "user", "content": prompt})
-        from llm import stream_chat
+        from core.llm import stream_chat
         full_reply = ""
         for token in stream_chat(build_context(self.memory, self.conversation)):
             full_reply += token

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from google import genai
-from config import GEMINI_API, MEM_MODEL
+from core.config import GEMINI_API, MEM_MODEL
 
 MEMORY_DIR = Path("memories")
 MEMORY_FILE = MEMORY_DIR / "default.json"

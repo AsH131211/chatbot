@@ -7,7 +7,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from config import OPENAPI_KEY, NEMOTRON_URL, NEMOTRON_MODEL, NEMOTRON_TEMPERATURE
+from core.config import OPENAPI_KEY, NEMOTRON_URL, NEMOTRON_MODEL, NEMOTRON_TEMPERATURE
 
 _session = requests.Session()
 _session.mount("https://", HTTPAdapter(

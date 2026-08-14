@@ -63,3 +63,6 @@ dmypy.json
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Antigravity local agent skills/rules
+.agents/

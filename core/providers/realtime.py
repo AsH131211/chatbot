@@ -8,7 +8,7 @@ try:
 except ImportError:
     from backports.zoneinfo import ZoneInfo
 
-from config import SEARXNG_URL
+from core.config import SEARXNG_URL
 from utils.fetch import fetch_url
 
 _IST = ZoneInfo("Asia/Kolkata")

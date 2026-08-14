@@ -22,7 +22,7 @@ from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from assistant import Assistant  # noqa: E402
+from core.assistant import Assistant  # noqa: E402
 
 HISTORY_FILE = ROOT / ".jarvis_history"
 BUBBLE_RATIO = 0.52
@@ -463,7 +463,9 @@ def build_app(jarvis: Assistant) -> Application:
 
 def main():
     jarvis = Assistant()
-    build_app(jarvis).run()
+    result = build_app(jarvis).run()
+    if result == 43:
+        sys.exit(43)
 
 
 if __name__ == "__main__":
