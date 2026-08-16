@@ -13,17 +13,22 @@ from utils.fetch import fetch_url
 
 _IST = ZoneInfo("Asia/Kolkata")
 
-_TIME_KEYWORDS = (
-    "time", "what time", "current time", "time now",
-    "date", "today's date", "what date", "day today",
-    "clock", "hour",
-)
+import re
 
-_ENGINES = "duckduckgo,google cse"
+_TIME_PATTERNS = [
+    re.compile(r"^(what('s| is)?\s+)?(the\s+)?(current\s+)?time(\s+now)?\??$", re.IGNORECASE),
+    re.compile(r"^(what('s| is)?\s+)?(the\s+)?(current\s+)?date(\s+today)?\??$", re.IGNORECASE),
+    re.compile(r"^(what('s| is)?\s+)?today('s)?\s+date\??$", re.IGNORECASE),
+    re.compile(r"^what\s+day\s+is\s+it(\s+today)?\??$", re.IGNORECASE),
+    re.compile(r"^time\s+now\??$", re.IGNORECASE),
+]
+
+_ENGINES = "google,google cse,duckduckgo,brave"
 
 
 def _try_instant(query: str) -> str | None:
-    if any(kw in query.lower() for kw in _TIME_KEYWORDS):
+    q = query.strip()
+    if any(pattern.search(q) for pattern in _TIME_PATTERNS):
         now = datetime.now(_IST)
         return f"Current date and time: {now.strftime('%I:%M %p IST, %A %d %B %Y')}"
     return None

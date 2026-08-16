@@ -29,9 +29,15 @@ def _location_from_messages(messages) -> str:
     return ""
 
 
+_LOCATION_SENSITIVE = ("weather", "temperature", "near me", "nearby", "local", "restaurants", "events", "places", "forecast", "around here")
+
+
 def _inject_search_context(messages, cleaned_prompt):
-    location = _location_from_messages(messages)
-    query = f"{cleaned_prompt} {location}".strip() if location else cleaned_prompt
+    query = cleaned_prompt
+    if any(term in cleaned_prompt.lower() for term in _LOCATION_SENSITIVE):
+        location = _location_from_messages(messages)
+        if location:
+            query = f"{cleaned_prompt} {location}".strip()
 
     results = ask_realtime(query)
     if not results:

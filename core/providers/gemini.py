@@ -48,19 +48,29 @@ def stream_gemini(messages) -> Generator[str, None, None]:
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         temperature=0.4,
+        max_output_tokens=1024,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
     
-    try:
-        response_stream = client.models.generate_content_stream(
-            model="gemini-3.5-flash",
-            contents=contents,
-            config=config
-        )
-        for chunk in response_stream:
-            if chunk.text:
-                yield chunk.text
-    except Exception as e:
-        raise RuntimeError(f"Gemini API error: {e}")
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    last_err = None
+    
+    for model_name in models_to_try:
+        try:
+            response_stream = client.models.generate_content_stream(
+                model=model_name,
+                contents=contents,
+                config=config
+            )
+            for chunk in response_stream:
+                if chunk.text:
+                    yield chunk.text
+            return
+        except Exception as e:
+            last_err = e
+            continue
+            
+    raise RuntimeError(f"Gemini API error: {last_err}")
 
 def ask_gemini(messages) -> str:
     return "".join(stream_gemini(messages))

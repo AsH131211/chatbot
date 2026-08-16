@@ -2,15 +2,27 @@ import json
 from pathlib import Path
 
 from google import genai
-from core.config import GEMINI_API, MEM_MODEL
+from google.genai import types
+from core.config import GEMINI_API, MEM_MODEL, TEMPERATURE
 
 MEMORY_DIR = Path("memories")
 MEMORY_FILE = MEMORY_DIR / "default.json"
 
-_client = genai.Client(api_key=GEMINI_API)
+_client = None
+
+
+def _get_client():
+    global _client
+    if _client is None:
+        if not GEMINI_API:
+            return None
+        _client = genai.Client(api_key=GEMINI_API)
+    return _client
+
 
 _MIN_USER_WORDS = 10
 _MIN_TURNS = 2
+
 
 
 def load_memory() -> dict:
@@ -38,6 +50,10 @@ def extract_memory(memory: dict, conversation: list) -> dict:
     if _is_trivial(conversation):
         return memory
 
+    client = _get_client()
+    if not client:
+        return memory
+
     prompt = (
         "You are a memory extraction system.\n\n"
         f"Existing memory:\n\n{json.dumps(memory, indent=2)}\n\n"
@@ -51,7 +67,15 @@ def extract_memory(memory: dict, conversation: list) -> dict:
         'Format:\n\n{"facts": ["Fact 1", "Fact 2"]}'
     )
 
-    response = _client.models.generate_content(model=MEM_MODEL, contents=prompt)
+    config = types.GenerateContentConfig(
+        temperature=TEMPERATURE,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+    response = client.models.generate_content(
+        model=MEM_MODEL,
+        contents=prompt,
+        config=config,
+    )
     text = response.text.strip()
 
     if text.startswith("```"):

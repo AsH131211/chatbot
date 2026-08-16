@@ -16,10 +16,19 @@ class Assistant:
         self.conversation.append({"role": "user", "content": prompt})
         from core.llm import stream_chat
         full_reply = ""
-        for token in stream_chat(build_context(self.memory, self.conversation)):
-            full_reply += token
-            yield token
-        self._commit_async(full_reply)
+        try:
+            for token in stream_chat(build_context(self.memory, self.conversation)):
+                full_reply += token
+                yield token
+            if full_reply.strip():
+                self._commit_async(full_reply)
+            else:
+                if self.conversation and self.conversation[-1].get("role") == "user":
+                    self.conversation.pop()
+        except Exception:
+            if self.conversation and self.conversation[-1].get("role") == "user":
+                self.conversation.pop()
+            raise
 
     def ask(self, prompt: str) -> str:
         return "".join(self.stream(prompt))

@@ -78,7 +78,7 @@ def _is_poor(text: str) -> bool:
 
 def fetch_url(url: str) -> str:
     try:
-        resp = _session.get(url, timeout=(5, 8))
+        resp = _session.get(url, timeout=(1.5, 2.5))
         resp.raise_for_status()
         html = resp.text
         traf: Optional[str] = trafilatura.extract(
