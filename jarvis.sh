@@ -1,69 +1,73 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VENV="$SCRIPT_DIR/.venv"
-PYTHON="$VENV/bin/python"
-PIP="$VENV/bin/pip"
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+binary=${JARVIS_BIN:-"$project/target/release/jarvis"}
+mode=${1:-both}
 
-_ensure_venv() {
-    if [[ -d "$VENV" ]]; then
-        if ! grep -q "include-system-site-packages = true" "$VENV/pyvenv.cfg" 2>/dev/null; then
-            echo "  [~] Rebuilding venv with --system-site-packages for GTK support..."
-            rm -rf "$VENV"
-        fi
-    fi
+if [[ "$mode" == "--help" || "$mode" == "-h" ]]; then
+    cat <<'HELP'
+Usage: ./jarvis.sh [both|gui|cli|settings|ask TEXT|tool JSON|confirm ID|status]
 
-    if [[ ! -d "$VENV" ]]; then
-        echo "  [~] Creating virtual environment..."
-        python3 -m venv --system-site-packages "$VENV"
-        rm -f "$VENV/.deps_installed"
-    fi
-
-    if [[ ! -f "$VENV/.deps_installed" ]] || \
-       [[ "$SCRIPT_DIR/requirements.txt" -nt "$VENV/.deps_installed" ]]; then
-        echo "  [~] Installing dependencies..."
-        "$PIP" install -q --upgrade pip
-        "$PIP" install -q -r "$SCRIPT_DIR/requirements.txt"
-        touch "$VENV/.deps_installed"
-    fi
-}
-
-_ensure_searxng() {
-    local searx_port="8888"
-    if ! curl -s "http://127.0.0.1:${searx_port}/search" >/dev/null 2>&1; then
-        echo "  [~] Starting SearXNG search engine service on port ${searx_port}..."
-        systemctl --user start searxng 2>/dev/null || true
-        
-        # If systemctl start didn't bring it up, launch directly in background
-        if ! curl -s "http://127.0.0.1:${searx_port}/search" >/dev/null 2>&1; then
-            if [[ -d "$HOME/.local/share/searxng" ]]; then
-                SEARXNG_SETTINGS_PATH="$HOME/.local/share/searxng/settings.yml" \
-                "$HOME/.local/share/searxng/venv/bin/python" -m searx.webapp >/dev/null 2>&1 &
-                disown
-            fi
-        fi
-
-        # Wait briefly for SearXNG to become responsive
-        for _ in {1..10}; do
-            if curl -s "http://127.0.0.1:${searx_port}/search" >/dev/null 2>&1; then
-                break
-            fi
-            sleep 0.5
-        done
-    fi
-}
-
-_ensure_venv
-_ensure_searxng
-cd "$SCRIPT_DIR"
-
-if [[ -f "$SCRIPT_DIR/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "$SCRIPT_DIR/.env"
-    set +a
+With no arguments, open the capsule and start a CLI prompt in the current
+terminal. Both use the same daemon and conversation. Press Ctrl+D to exit
+the terminal prompt. The daemon remains available for the capsule and CLI.
+HELP
+    exit 0
 fi
 
-exec "$PYTHON" UI/tui.py
+if [[ ! -x "$binary" ]]; then
+    printf 'JARVIS binary missing. Run cargo build --release --locked in %s.\n' "$project" >&2
+    exit 1
+fi
 
+case "$mode" in
+    both|gui|cli|settings|ask|tool|confirm|status|interrupt|cancel|forget|reload) ;;
+    *) printf 'Unknown launcher mode: %s. See ./jarvis.sh --help.\n' "$mode" >&2; exit 2 ;;
+esac
+
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+    printf 'XDG_RUNTIME_DIR is required. Run JARVIS from your login session.\n' >&2
+    exit 1
+fi
+
+if ! "$binary" status >/dev/null 2>&1; then
+    umask 077
+    log_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/jarvis
+    mkdir -p -- "$log_dir"
+    nohup "$binary" serve </dev/null >>"$log_dir/daemon.log" 2>&1 &
+    ready=false
+    for ((attempt = 0; attempt < 60; attempt++)); do
+        if "$binary" status >/dev/null 2>&1; then
+            ready=true
+            break
+        fi
+        sleep .05
+    done
+    if [[ "$ready" == false ]]; then
+        printf 'JARVIS daemon did not start. See %s/daemon.log.\n' "$log_dir" >&2
+        exit 1
+    fi
+fi
+
+case "$mode" in
+    both)
+        if [[ ! -t 0 ]]; then
+            exec "$binary" ui
+        fi
+        state_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/jarvis
+        umask 077
+        mkdir -p -- "$state_dir"
+        nohup "$binary" ui </dev/null >>"$state_dir/ui.log" 2>&1 &
+        ;;
+    gui) exec "$binary" ui ;;
+    cli) ;;
+    *) exec "$binary" "$@" ;;
+esac
+
+printf 'JARVIS CLI. Ctrl+D exits. Use /confirm ID or /cancel for a pending action.\n'
+while IFS= read -r -p 'JARVIS > ' line; do
+    if [[ -n "$line" ]]; then
+        "$binary" ask "$line" || true
+    fi
+done
