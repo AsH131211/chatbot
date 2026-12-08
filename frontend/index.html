@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>JARVIS</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div id="app-shell" class="shell">
+    <canvas id="zen-particles" class="zen-particles" aria-hidden="true"></canvas>
+    <div id="zen-aura" class="zen-aura" aria-hidden="true"></div>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Workspace drawer" aria-hidden="true">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <strong>JARVIS</strong>
+        </div>
+        <button id="sidebar-close" class="icon-btn" type="button" aria-label="Close menu" title="Close menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <button id="new-chat" class="new-chat" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New conversation</span>
+      </button>
+
+      <div class="sidebar-scroll">
+        <section class="sidebar-section file-panel" aria-labelledby="files-heading">
+          <div class="section-head">
+            <h2 id="files-heading" class="rail-label">Files</h2>
+            <div class="section-head-actions">
+              <span id="file-count" class="count-pill"></span>
+              <button id="browse" class="text-action" type="button" title="Upload PDF, DOCX, or UTF-8 files">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="file-empty" class="file-empty">
+            <p>Drop PDF, DOCX, or text files to ask questions privately in Chat mode.</p>
+          </div>
+          <div id="file-list" class="file-list"></div>
+          <div id="upload-status" class="upload-status" role="status"></div>
+        </section>
+
+        <nav class="sidebar-section nav-group" aria-label="Workbench">
+          <div class="rail-label">Workbench</div>
+          <button id="open-tools" type="button" class="nav-item">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            <span>Agent tools</span>
+            <span id="tools-badge" class="nav-meta"></span>
+          </button>
+          <button id="open-mcp" type="button" class="nav-item">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>MCP servers</span>
+            <span id="mcp-badge" class="nav-meta"></span>
+          </button>
+          <button id="open-models" type="button" class="nav-item">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Models</span>
+          </button>
+          <button id="open-settings-side" type="button" class="nav-item">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Configuration</span>
+          </button>
+        </nav>
+      </div>
+
+      <footer class="sidebar-foot">
+        <div class="connection-row" id="connection-pill">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection" role="status">Connecting…</span>
+        </div>
+        <button id="active-model-btn" class="model-chip" type="button" title="Configure model backend">
+          <span class="model-chip-label" id="active-model-label">Local inference</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </footer>
+    </aside>
+
+    <main id="workspace" class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" class="icon-btn" type="button" aria-expanded="false" aria-controls="sidebar" aria-label="Open menu" title="Menu &amp; files">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="14" y2="17"/></svg>
+          </button>
+          <span class="topbar-brand">JARVIS</span>
+          <span id="mode-title" class="topbar-mode">Chat</span>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="topbar-new-chat" class="icon-btn" type="button" aria-label="New conversation" title="New conversation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button id="particles-toggle" class="icon-btn" type="button" aria-pressed="true" aria-label="Toggle ambient particles" title="Ambient particles">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5z"/><circle cx="19" cy="18" r="1.2"/><circle cx="5" cy="19" r="1"/></svg>
+          </button>
+          <button id="voice" class="icon-btn" type="button" aria-pressed="false" aria-label="Toggle voice replies" title="Speak replies">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          </button>
+          <button id="settings" class="icon-btn" type="button" aria-label="Configuration" title="Settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="scroll" class="scroll">
+        <div class="conversation">
+          <section id="welcome" class="welcome">
+            <div class="zen-orb" aria-hidden="true">
+              <span class="zen-ring"></span>
+              <span class="zen-core"></span>
+            </div>
+            <h1 id="welcome-heading">What is on your mind?</h1>
+            <p id="mode-description">Quiet, private intelligence on your machine.</p>
+          </section>
+
+          <div id="messages" class="messages" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <button id="scroll-bottom-btn" class="scroll-bottom-btn" type="button" hidden aria-label="Scroll to latest message" title="Scroll to bottom">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+      </button>
+
+      <div class="compose-dock">
+        <div class="compose-shell">
+          <div id="slash-menu" class="slash-menu" role="listbox" aria-label="Commands" hidden></div>
+
+          <form id="compose" class="compose">
+            <div id="attachment-bar" class="attachment-bar" hidden>
+              <div id="selected" class="selected" aria-label="Selected files"></div>
+              <div id="attachment-warning" class="attachment-warning" hidden>
+                <span>Files work in Chat mode.</span>
+                <button id="switch-to-chat-btn" type="button" class="link-btn">Switch to Chat</button>
+                <button id="detach-all-btn" type="button" class="link-btn">Detach</button>
+              </div>
+            </div>
+
+            <textarea id="prompt" placeholder="Ask anything…" aria-label="Message" rows="1" maxlength="8192"></textarea>
+
+            <div class="compose-footer">
+              <div class="compose-left">
+                <div class="mode-pills" role="group" aria-label="Mode">
+                  <button type="button" data-workspace="chat" aria-pressed="true">Chat</button>
+                  <button type="button" data-workspace="agent" aria-pressed="false">Agent</button>
+                  <button type="button" data-workspace="research" aria-pressed="false">Research</button>
+                </div>
+
+                <button id="attach" type="button" class="compose-icon-btn" title="Attach files">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                  <span class="sr-only">Attach files</span>
+                </button>
+                <button id="slash-trigger" type="button" class="compose-icon-btn" title="Commands (/)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20L17 4"/></svg>
+                  <span class="sr-only">Commands</span>
+                </button>
+              </div>
+
+              <div class="compose-right">
+                <span id="request-status" class="request-status" role="status"></span>
+                <span id="char-count" class="char-count" hidden></span>
+
+                <button id="record" type="button" class="dictate-btn" aria-pressed="false" title="Dictate">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                  <span id="record-label" class="record-label"></span>
+                </button>
+
+                <button id="stop" type="button" class="stop-btn" hidden title="Stop">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                </button>
+
+                <button id="send" type="submit" class="send-btn" disabled title="Send">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  <span class="sr-only">Send</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+        <input type="file" id="file-input" multiple hidden>
+      </div>
+
+      <div id="drop-overlay" hidden>
+        <div class="drop-card">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <strong>Drop files to attach</strong>
+          <span>PDF, DOCX, or UTF-8 text</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="tools-dialog" class="workbench-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>Agent Tools</h2>
+        <p class="dialog-guide">Choose which local tools JARVIS can propose in Agent mode.</p>
+      </div>
+      <button class="icon-btn" type="button" data-close="tools-dialog" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="dialog-toolbar">
+      <button id="tools-select-all" class="btn-secondary" type="button">Enable all</button>
+      <button id="tools-select-none" class="btn-secondary" type="button">Disable all</button>
+    </div>
+    <form id="tools-form">
+      <div id="tool-grid" class="tool-grid"></div>
+      <div class="dialog-foot">
+        <span id="tool-status" class="status-msg" role="status"></span>
+        <button type="submit" class="btn-primary">Save tools</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="mcp-dialog" class="workbench-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>MCP Connections</h2>
+        <p class="dialog-guide">Connect Streamable HTTP Model Context Protocol servers.</p>
+      </div>
+      <button class="icon-btn" type="button" data-close="mcp-dialog" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="mcp-list" class="mcp-list"></div>
+    <form id="mcp-connect" class="mcp-connect">
+      <label for="mcp-name">Name<input id="mcp-name" placeholder="notes" maxlength="48" required></label>
+      <label for="mcp-url">Streamable HTTP URL<input id="mcp-url" type="url" placeholder="http://127.0.0.1:3001/mcp" required></label>
+      <button class="btn-secondary" type="submit">Discover tools</button>
+    </form>
+    <div id="mcp-draft"></div>
+    <div id="mcp-status" class="status-msg dialog-status" role="status"></div>
+  </dialog>
+
+  <dialog id="models-dialog" class="workbench-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>Models</h2>
+        <p class="dialog-guide">Configure your local llama.cpp endpoint or GGUF path.</p>
+      </div>
+      <button class="icon-btn" type="button" data-close="models-dialog" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <form id="model-form" class="model-form">
+      <label for="model-mode">Main model backend
+        <select id="model-mode">
+          <option value="server">Running llama.cpp server</option>
+          <option value="file">Manage a local GGUF</option>
+        </select>
+      </label>
+      <div id="model-server" class="model-fields">
+        <label for="model-port">Loopback port<input id="model-port" type="number" min="1" max="65535" required></label>
+      </div>
+      <div id="model-file" class="model-fields" hidden>
+        <label for="model-path">Main GGUF path<input id="model-path" type="text" placeholder="/path/to/model.gguf"></label>
+        <label for="model-gpu">GPU layers<input id="model-gpu" type="number" min="0" max="999"></label>
+      </div>
+      <label for="model-router">Optional command router GGUF<input id="model-router" type="text" placeholder="/path/to/router.gguf"></label>
+      <div class="dialog-foot">
+        <span id="model-status" class="status-msg" role="status"></span>
+        <button type="submit" class="btn-primary">Apply models</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" class="workbench-dialog">
+    <div class="dialog-head">
+      <div>
+        <h2>Configuration</h2>
+        <p class="dialog-guide">Edit config.json and reload the local daemon.</p>
+      </div>
+      <button id="close-settings" class="icon-btn" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <form id="settings-form" class="settings-form">
+      <div class="settings-bar">
+        <label for="config">config.json</label>
+        <button id="format-config" class="btn-secondary" type="button">Format JSON</button>
+      </div>
+      <textarea id="config" spellcheck="false" rows="15"></textarea>
+      <div class="dialog-foot">
+        <span id="settings-status" class="status-msg" role="status"></span>
+        <button type="submit" class="btn-primary">Save &amp; reload</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

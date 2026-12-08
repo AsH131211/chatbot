@@ -1,4 +1,6 @@
+mod agent;
 mod assistant;
+mod attachments;
 mod audio;
 mod config;
 mod context;
@@ -6,10 +8,15 @@ mod diagnostics;
 mod files;
 mod inference;
 mod ipc;
+mod local_inspection;
+mod mcp;
 mod permissions;
 mod research;
+mod ten_voice;
+mod terminal;
 mod tools;
 mod ui;
+mod web_ui;
 
 use std::io::Write;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -24,8 +31,8 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("ui");
-    if matches!(mode, "ui" | "settings") {
-        return ui::run(mode == "settings");
+    if mode == "capsule" {
+        return ui::run(false);
     }
     if mode == "check-vad" && args.len() == 3 {
         return audio::check_vad(
@@ -39,7 +46,7 @@ fn run() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "jarvis [ui|settings|serve|status|config|ask TEXT|tool JSON|confirm ID|interrupt|cancel|forget|reload|check-vad LIB PCM]"
+            "jarvis [ui|capsule|settings|serve|status|config|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|interrupt|cancel|forget|reload|check-vad LIB PCM|check-speech TEXT|mcp]"
         );
         return Ok(());
     }
@@ -48,25 +55,54 @@ fn run() -> Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        if mode == "mcp" {
+            return mcp::serve_stdio().await;
+        }
+        if matches!(mode, "ui" | "settings") {
+            return web_ui::launch(
+                args.get(1).is_some_and(|arg| arg == "--print-url"),
+                mode == "settings",
+            )
+            .await;
+        }
+        if mode == "webui-serve" {
+            return web_ui::serve().await;
+        }
+        if mode == "check-speech" {
+            let text = args[1..].join(" ");
+            if text.is_empty() {
+                return Err("Supply text to synthesize".into());
+            }
+            let config = config::load()?;
+            let (rate, pcm) = ten_voice::synthesize_without_capture(text, &config)
+                .await
+                .ok_or("TEN speech models are unavailable")??;
+            let pcm = audio::shift_pitch(rate, pcm, config.voice_pitch_semitones).await?;
+            println!(
+                "Generated {:.2} seconds of mono speech at {rate} Hz",
+                pcm.len() as f64 / (2.0 * f64::from(rate))
+            );
+            return Ok(());
+        }
         if mode == "status" {
             ipc::check_socket().await?;
             println!("JARVIS daemon is running");
             return Ok(());
         }
         if mode == "serve" {
-            let assistant = assistant::Assistant::new(config::load()?)?;
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-            return tokio::select! {
-                result = ipc::serve(assistant) => result,
-                result = tokio::signal::ctrl_c() => Ok(result?),
-                _ = terminate.recv() => Ok(()),
-            };
+            return ipc::serve(config::load()?).await;
+        }
+        if mode == "session" {
+            let mut reader = ipc::hold_session().await?;
+            ipc::next(&mut reader).await?;
+            return Ok(());
         }
         let rest = args[1..].join(" ");
         let input = match mode {
             "ask" if !rest.is_empty() => rest,
-            "tool" | "confirm" if !rest.is_empty() => format!("/{mode} {rest}"),
+            "tool" | "confirm" | "terminal" | "web" | "agent" if !rest.is_empty() => {
+                format!("/{mode} {rest}")
+            }
             "interrupt" | "cancel" | "forget" | "reload" => format!("/{mode}"),
             _ => return Err("Run jarvis --help for usage".into()),
         };
@@ -78,7 +114,21 @@ fn run() -> Result<()> {
                     print!("{}", terminal_text(&text));
                     std::io::stdout().flush()?;
                 }
+                ipc::Event::Sources(sources) => {
+                    println!("\n\nSources");
+                    for (index, source) in sources.into_iter().enumerate() {
+                        println!(
+                            "[{}] {}\n{}\n",
+                            source.id.unwrap_or(index + 1),
+                            terminal_text(&source.title),
+                            source.url
+                        );
+                    }
+                }
                 ipc::Event::Card(text) => println!("{}", terminal_text(&text)),
+                ipc::Event::Activity { title, detail } => {
+                    eprintln!("{} · {}", terminal_text(&title), terminal_text(&detail))
+                }
                 ipc::Event::Confirmation { id, description } => {
                     println!(
                         "{}\nConfirm with: jarvis confirm {id}",

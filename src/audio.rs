@@ -8,7 +8,7 @@ use std::{
     process::Stdio,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -16,7 +16,7 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command, sync::oneshot};
 
 const HOP: usize = 256;
-static SPEAKING: AtomicBool = AtomicBool::new(false);
+static PLAYBACKS: AtomicUsize = AtomicUsize::new(0);
 static CAPTURE: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
 type Process = unsafe extern "C" fn(*mut c_void, *const i16, usize, *mut f32, *mut i32) -> i32;
 type Destroy = unsafe extern "C" fn(*mut *mut c_void) -> i32;
@@ -135,12 +135,54 @@ pub fn start(config: Config, runtime: tokio::runtime::Handle) {
             .enable_all()
             .build()
             .map_err(Into::into)
-            .and_then(|local| local.block_on(listen(config, runtime, stop)));
+            .and_then(|local| match crate::ten_voice::model(&config) {
+                Some(model) => local.block_on(crate::ten_voice::listen(config, model, stop)),
+                None => local.block_on(listen(config, runtime, stop)),
+            });
         if let Err(error) = result {
             ui::post(12, "off", 0);
             ui::post(10, format!("Voice: {error}"), 0);
         }
     });
+}
+
+pub(crate) fn recorder(config: &Config) -> Result<tokio::process::Child> {
+    let mut recorder = Command::new("pw-cat");
+    recorder.args([
+        "--record",
+        "--raw",
+        "--rate",
+        "16000",
+        "--channels",
+        "1",
+        "--format",
+        "s16",
+        "--latency",
+        "40ms",
+    ]);
+    if let Some(device) = &config.capture_device {
+        recorder.args(["--target", device]);
+    }
+    Ok(recorder
+        .arg("-")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?)
+}
+
+pub(crate) fn speaking() -> bool {
+    PLAYBACKS.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn post_level(raw: &[u8; 512]) {
+    let mean_square = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|bytes| (f64::from(i16::from_le_bytes(*bytes)) / 32768.0).powi(2))
+        .sum::<f64>()
+        / HOP as f64;
+    ui::post(8, (mean_square.sqrt() * 6.0).min(1.0).to_string(), 0);
 }
 
 async fn listen(
@@ -159,27 +201,7 @@ async fn listen(
         .as_deref()
         .filter(|path| path.is_file())
         .ok_or("Set whisper_model to a local Whisper model file")?;
-    let mut recorder = Command::new("pw-cat");
-    recorder.args([
-        "--record",
-        "--raw",
-        "--rate",
-        "16000",
-        "--channels",
-        "1",
-        "--format",
-        "s16",
-        "--latency",
-        "40ms",
-    ]);
-    if let Some(device) = &config.capture_device {
-        recorder.args(["--target", device]);
-    }
-    let mut recorder = recorder
-        .arg("-")
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut recorder = recorder(&config)?;
     let mut stdout = recorder.stdout.take().ok_or("Audio stream unavailable")?;
     let filtered = config.capture_device.is_some() && config.playback_device.is_some();
     let (send, receive) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
@@ -199,7 +221,7 @@ async fn listen(
                 _ = &mut stop => return Ok(()),
                 result = stdout.read_exact(&mut raw) => { result?; },
             }
-            if !filtered && SPEAKING.load(Ordering::Acquire) {
+            if !filtered && speaking() {
                 segment.clear();
                 pre_roll.clear();
                 silence = 0;
@@ -274,6 +296,10 @@ pub fn check_vad(library: &Path, pcm: &Path) -> Result<()> {
 }
 
 fn wav(pcm: Vec<u8>) -> Vec<u8> {
+    encode_wav(16000, pcm)
+}
+
+pub fn encode_wav(rate: u32, pcm: Vec<u8>) -> Vec<u8> {
     let size = pcm.len() as u32;
     let mut wav = Vec::with_capacity(pcm.len() + 44);
     wav.extend(b"RIFF");
@@ -282,8 +308,8 @@ fn wav(pcm: Vec<u8>) -> Vec<u8> {
     wav.extend(16u32.to_le_bytes());
     wav.extend(1u16.to_le_bytes());
     wav.extend(1u16.to_le_bytes());
-    wav.extend(16000u32.to_le_bytes());
-    wav.extend(32000u32.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * 2).to_le_bytes());
     wav.extend(2u16.to_le_bytes());
     wav.extend(16u16.to_le_bytes());
     wav.extend(b"data");
@@ -293,8 +319,7 @@ fn wav(pcm: Vec<u8>) -> Vec<u8> {
 }
 
 async fn decode(mut input: tokio::sync::mpsc::Receiver<Vec<u8>>, model: String, phrase: String) {
-    let phrase = phrase.trim().to_lowercase();
-    let mut active_until = Instant::now();
+    let mut turns = VoiceTurns::new(&phrase);
     while let Some(wav) = input.recv().await {
         let result = crate::tools::run(
             "whisper-cli",
@@ -320,24 +345,62 @@ async fn decode(mut input: tokio::sync::mpsc::Receiver<Vec<u8>>, model: String, 
                 return;
             }
         };
-        let text = text.trim_start_matches(|c: char| c.is_whitespace() || ",.?!".contains(c));
-        let lowercase = text.to_lowercase();
-        let wake = lowercase.strip_prefix(&phrase).is_some_and(|tail| {
-            tail.is_empty()
-                || tail.starts_with(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
-        });
-        let prompt = if wake {
+        turns.dispatch(&text);
+    }
+}
+
+pub(crate) struct VoiceTurns {
+    phrase: String,
+    active_until: Instant,
+}
+
+impl VoiceTurns {
+    pub fn new(phrase: &str) -> Self {
+        Self {
+            phrase: phrase.trim().to_lowercase(),
+            active_until: Instant::now(),
+        }
+    }
+
+    pub fn extend(&mut self) {
+        self.active_until = Instant::now() + Duration::from_secs(20);
+    }
+
+    pub fn active(&self) -> bool {
+        Instant::now() < self.active_until
+    }
+
+    fn cleaned(text: &str) -> &str {
+        text.trim_start_matches(|c: char| c.is_whitespace() || ",.?!".contains(c))
+    }
+
+    pub fn wake(&self, text: &str) -> bool {
+        Self::cleaned(text)
+            .to_lowercase()
+            .strip_prefix(&self.phrase)
+            .is_some_and(|tail| {
+                tail.is_empty()
+                    || tail.starts_with(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
+            })
+    }
+
+    pub fn dispatch(&mut self, text: &str) {
+        let text = Self::cleaned(text);
+        if text.is_empty() {
+            return;
+        }
+        let prompt = if self.wake(text) {
             let end = text
                 .char_indices()
-                .nth(phrase.chars().count())
+                .nth(self.phrase.chars().count())
                 .map_or(text.len(), |(index, _)| index);
             &text[end..]
-        } else if Instant::now() < active_until {
+        } else if self.active() || speaking() {
             text
         } else {
-            continue;
+            return;
         };
-        active_until = Instant::now() + Duration::from_secs(20);
+        self.extend();
         let prompt = prompt.trim_matches(|c: char| c.is_whitespace() || ",.?!:".contains(c));
         if prompt.is_empty() {
             ui::post(9, "Listening", 0);
@@ -348,32 +411,86 @@ async fn decode(mut input: tokio::sync::mpsc::Receiver<Vec<u8>>, model: String, 
     }
 }
 
+pub async fn shift_pitch(rate: u32, pcm: Vec<u8>, semitones: i8) -> Result<Vec<u8>> {
+    if semitones == 0 {
+        return Ok(pcm);
+    }
+    let rate = rate.to_string();
+    let pitch = 2_f64.powf(f64::from(semitones) / 12.0);
+    let filter = format!("rubberband=pitch={pitch:.8}:formant=preserved:pitchq=quality");
+    crate::tools::run(
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            &rate,
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-af",
+            &filter,
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        Some(pcm),
+        2 * 1024 * 1024,
+    )
+    .await
+}
+
 pub async fn speak(text: String, config: &Config) -> Result<()> {
     struct Playback;
     impl Drop for Playback {
         fn drop(&mut self) {
-            SPEAKING.store(false, Ordering::Release);
+            PLAYBACKS.fetch_sub(1, Ordering::AcqRel);
         }
     }
-    SPEAKING.store(true, Ordering::Release);
+    PLAYBACKS.fetch_add(1, Ordering::AcqRel);
     let _playback = Playback;
-    let wav = if let Some(model) = &config.piper_model {
-        crate::tools::run(
-            "piper",
-            &["--model", &model.to_string_lossy(), "--output_file", "-"],
-            Some(format!("{}\n", text.replace(['\n', '\r'], " ")).into_bytes()),
-            12 * 1024 * 1024,
-        )
-        .await?
-    } else {
-        crate::tools::run(
-            "espeak-ng",
-            &["-v", "en-gb", "--stdout", "--stdin"],
-            Some(text.into_bytes()),
-            12 * 1024 * 1024,
-        )
-        .await?
+    let generated = match crate::ten_voice::synthesize(text.clone(), config.kokoro_speed).await {
+        Some(result) => Some(result),
+        None => crate::ten_voice::synthesize_without_capture(text.clone(), config).await,
     };
+    if let Some(result) = generated {
+        let (rate, pcm) = result?;
+        let pcm = shift_pitch(rate, pcm, config.voice_pitch_semitones).await?;
+        let rate = rate.to_string();
+        let mut arguments = vec![
+            "--playback",
+            "--raw",
+            "--rate",
+            &rate,
+            "--channels",
+            "1",
+            "--format",
+            "s16",
+            "--latency",
+            "30ms",
+        ];
+        if let Some(device) = &config.playback_device {
+            arguments.extend(["--target", device]);
+        }
+        arguments.push("-");
+        crate::tools::run("pw-cat", &arguments, Some(pcm), 4096).await?;
+        return Ok(());
+    }
+    let model = config
+        .piper_model
+        .as_ref()
+        .ok_or("Configure a Piper voice model or launch JARVIS with its bundled TEN voice setup")?;
+    let wav = crate::tools::run(
+        "piper",
+        &["--model", &model.to_string_lossy(), "--output_file", "-"],
+        Some(format!("{}\n", text.replace(['\n', '\r'], " ")).into_bytes()),
+        12 * 1024 * 1024,
+    )
+    .await?;
     let mut arguments = vec!["--file-format=wav"];
     if let Some(device) = &config.playback_device {
         arguments.extend(["--device", device]);

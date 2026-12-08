@@ -1,52 +1,61 @@
 use crate::{Result, config::Config};
-use serde::Deserialize;
+use reqwest::Url;
 use std::time::Duration;
 
-#[derive(Deserialize)]
-struct SearchResult {
-    title: String,
-    url: String,
-    #[serde(default)]
-    content: String,
+pub mod container;
+mod content;
+mod decision;
+mod engine;
+mod provider;
+pub mod settings;
+
+pub use decision::{current as needs_current_information, utc_date};
+pub use engine::{CitationStream, Outcome, Research, citations, evidence, prefix};
+pub use provider::endpoint as provider;
+use provider::{SearchProvider, Searxng};
+
+fn http_url(input: &str) -> Result<Url> {
+    let url = Url::parse(input)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Expected an HTTP(S) URL without credentials".into());
+    }
+    Ok(url)
 }
 
-pub async fn search(config: &Config, query: &str) -> Result<String> {
-    let mut url = reqwest::Url::parse(
-        config
-            .search_url
-            .as_deref()
-            .ok_or("Set a SearXNG search endpoint in Settings")?,
-    )?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err("Search requires an HTTP(S) endpoint".into());
-    }
-    url.query_pairs_mut()
-        .append_pair("q", query)
-        .append_pair("format", "json");
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()?;
-    let mut response = client.get(url).send().await?.error_for_status()?;
+async fn read_limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > 1024 * 1024 {
-            return Err("Search response exceeds 1 MiB".into());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
+        if bytes.len() + chunk.len() > limit {
+            return Err("Web response exceeds its size limit".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    #[derive(Deserialize)]
-    struct Results {
-        results: Vec<SearchResult>,
+    Ok(bytes)
+}
+
+pub async fn extract(input_url: &str) -> Result<String> {
+    let page = content::fetch(input_url).await?;
+    Ok(format!("{}\n\n{}", page.url, page.text))
+}
+
+pub async fn search(config: &Config, query: &str) -> Result<String> {
+    if !config.web_search.enabled {
+        return Err("Web search is disabled".into());
     }
-    let results: Results = serde_json::from_slice(&bytes)?;
-    let cards = results
-        .results
-        .into_iter()
-        .filter(|item| {
-            reqwest::Url::parse(&item.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
-        })
-        .take(6)
+    let results = Searxng::new(config)?.results(query).await?;
+    if results.is_empty() {
+        return Ok("No results.".into());
+    }
+    Ok(results
+        .iter()
         .enumerate()
         .map(|(index, item)| {
             format!(
@@ -54,78 +63,11 @@ pub async fn search(config: &Config, query: &str) -> Result<String> {
                 index + 1,
                 item.title,
                 item.url,
-                item.content.chars().take(420).collect::<String>()
+                item.content
             )
         })
-        .collect::<Vec<_>>();
-    if cards.is_empty() {
-        Ok("No results.".into())
-    } else {
-        Ok(cards.join("\n\n"))
-    }
-}
-
-pub async fn extract(input_url: &str) -> Result<String> {
-    let url = reqwest::Url::parse(input_url)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("Page extraction needs an HTTP(S) URL without embedded credentials".into());
-    }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()?;
-    let mut response = client.get(url.clone()).send().await?.error_for_status()?;
-    if !response.status().is_success() {
-        return Err("The page redirected. Supply its final URL.".into());
-    }
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let html = content_type.starts_with("text/html");
-    if !html && !content_type.starts_with("text/plain") {
-        return Err("The URL must serve HTML or plain text".into());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err("Page exceeds 2 MiB".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let text = if html {
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            use std::ffi::{CStr, c_char, c_int, c_void};
-            unsafe extern "C" {
-                fn article_text(bytes: *const c_char, length: c_int) -> *mut c_char;
-                fn g_free(pointer: *mut c_void);
-            }
-            let pointer = unsafe { article_text(bytes.as_ptr().cast(), bytes.len() as c_int) };
-            if pointer.is_null() {
-                return Err("Unable to parse the page".into());
-            }
-            let result = unsafe { CStr::from_ptr(pointer) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { g_free(pointer.cast()) };
-            Ok(result)
-        })
-        .await??
-    } else {
-        String::from_utf8_lossy(&bytes)
-            .chars()
-            .take(12000)
-            .collect()
-    };
-    if text.trim().is_empty() {
-        return Err("No readable text found".into());
-    }
-    Ok(format!("{url}\n\n{}", text.trim()))
+        .collect::<Vec<_>>()
+        .join("\n\n"))
 }
 
 pub async fn github(repository: &str) -> Result<String> {

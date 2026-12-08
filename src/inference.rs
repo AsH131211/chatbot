@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::{Child, Command};
 
+pub enum AgentResponse {
+    Answer(String),
+    Call { name: String, arguments: Value },
+}
+
 pub struct Model {
     child: Option<Child>,
     port: u16,
@@ -88,8 +93,6 @@ impl Model {
                 "0",
                 "--sleep-idle-seconds",
                 "300",
-                "--reasoning-format",
-                "none",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -125,6 +128,74 @@ impl Model {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
+    pub async fn select_tool(&self, task: &str, tools: Vec<Value>) -> Result<AgentResponse> {
+        self.select_tool_with(&[
+            json!({"role":"system","content":"You are JARVIS, a local assistant with tools. Use an available tool when the user explicitly asks to inspect live state, work with a file, research the web, call a connected tool, or run a command. Select at most one tool. Answer conversational questions directly. Every tool is executed by JARVIS after policy checks. Never invent tool outputs."}),
+            json!({"role":"user","content":task}),
+        ], tools, 350).await
+    }
+
+    pub async fn select_tool_with(
+        &self,
+        messages: &[Value],
+        tools: Vec<Value>,
+        max_tokens: u32,
+    ) -> Result<AgentResponse> {
+        let request = json!({
+            "messages": messages,
+            "tools":tools, "tool_choice":"auto", "parallel_tool_calls":false,
+            "chat_template_kwargs":{"enable_thinking":false}, "stream":false, "temperature":0,
+            "max_tokens":max_tokens, "cache_prompt":false
+        });
+        let response = self.chat_request().json(&request).send().await?;
+        if !response.status().is_success() {
+            return Err(format!("Agent mode needs a tool-capable llama.cpp chat template. The model returned HTTP {}.", response.status()).into());
+        }
+        let reply: Value = response.json().await?;
+        let message = &reply["choices"][0]["message"];
+        if let Some(calls) = message["tool_calls"]
+            .as_array()
+            .filter(|calls| !calls.is_empty())
+        {
+            if calls.len() != 1 {
+                return Err("Choose one tool per Agent request".into());
+            }
+            let function = &calls[0]["function"];
+            let name = function["name"]
+                .as_str()
+                .ok_or("The model returned a tool without a name")?;
+            let arguments = function
+                .get("arguments")
+                .ok_or("The model returned a tool without arguments")?;
+            let arguments: Value = if let Some(arguments) = arguments.as_str() {
+                if arguments.len() > 8192 {
+                    return Err("Model tool arguments exceed 8 KiB".into());
+                }
+                serde_json::from_str(arguments)?
+            } else {
+                arguments.clone()
+            };
+            return Ok(AgentResponse::Call {
+                name: name.into(),
+                arguments,
+            });
+        }
+        let text = message["content"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("The model returned no Agent answer")?;
+        Ok(AgentResponse::Answer(text.into()))
+    }
+
+    fn chat_request(&self) -> reqwest::RequestBuilder {
+        let request = self.client.post(self.url("/v1/chat/completions"));
+        if self.key.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&self.key)
+        }
+    }
+
     pub async fn complete(
         &self,
         messages: &[Value],
@@ -137,15 +208,8 @@ impl Model {
         if let Some(schema) = schema {
             request["response_format"] = json!({"type": "json_object", "schema": schema});
         }
-        if self.child.is_none() {
-            request["chat_template_kwargs"] = json!({"enable_thinking": false});
-        }
-        let endpoint = self.client.post(self.url("/v1/chat/completions"));
-        let endpoint = if self.key.is_empty() {
-            endpoint
-        } else {
-            endpoint.bearer_auth(&self.key)
-        };
+        request["chat_template_kwargs"] = json!({"enable_thinking": false});
+        let endpoint = self.chat_request();
         let mut response = endpoint.json(&request).send().await?.error_for_status()?;
         let mut buffer = Vec::new();
         let mut answer = String::new();

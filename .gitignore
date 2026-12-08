@@ -1,2 +1,36 @@
+# Rust build output
 /target/
+
+# Downloaded model weights and voice runtime
 *.gguf
+*.onnx
+*.onnx.json
+/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/
+/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
+/voice/models/
+/voice/.runtime/
+/voice/ten/ten_packages/system/
+/voice/ten/ten_packages/addon_loader/
+
+# Python tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Local credentials and environment overrides
+/.aws/
+/.env
+/.env.*
+!/.env.example
+!/.env.sample
+!/.env.template
+
+# Local editor and assistant state
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+*.swp
+*~
+.DS_Store

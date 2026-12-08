@@ -12,8 +12,9 @@ router=${3:+$(realpath "$3")}
 run_dir=$(mktemp -d)
 export XDG_RUNTIME_DIR=$run_dir
 export JARVIS_CONFIG="$run_dir/config.json"
-jq -n --arg model "$model" --arg router "$router" '{
+jq -n --arg model "$model" --arg router "$router" --arg workspace "$run_dir" '{
   main_model: $model,
+  workspace_root: $workspace,
   command_model: (if $router == "" then null else $router end)
 }' > "$JARVIS_CONFIG"
 "$jarvis" serve > "$run_dir/daemon.log" 2>&1 &

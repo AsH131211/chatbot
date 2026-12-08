@@ -11,8 +11,22 @@ pub async fn run(
     input: Option<Vec<u8>>,
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    run_command(command, input, limit).await
+}
+
+pub async fn run_command(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
+    let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -58,6 +72,15 @@ pub async fn run(
 pub async fn command(program: &str, args: &[&str]) -> Result<String> {
     let bytes = run(program, args, None, 32 * 1024).await?;
     Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
+pub async fn processes() -> Result<String> {
+    command(
+        "/usr/bin/ps",
+        &["-eo", "pid,pcpu,pmem,comm", "--sort=-pcpu"],
+    )
+    .await
+    .map(|output| output.lines().take(18).collect::<Vec<_>>().join("\n"))
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -135,6 +158,11 @@ pub enum Action {
     },
     Research {
         query: String,
+    },
+    Mcp {
+        server: String,
+        tool: String,
+        arguments: serde_json::Value,
     },
     Github {
         repository: String,
@@ -220,9 +248,7 @@ impl Action {
                 )
                 .await
             }
-            Self::Processes => command("ps", &["-eo", "pid,pcpu,pmem,comm", "--sort=-pcpu"])
-                .await
-                .map(|output| output.lines().take(18).collect::<Vec<_>>().join("\n")),
+            Self::Processes => processes().await,
             Self::ActiveWindow => {
                 let window = crate::context::active_window().await?;
                 Ok(format!(
@@ -298,10 +324,14 @@ impl Action {
             }
             Self::Screenshot { path } => {
                 let bytes = crate::context::capture(config).await?;
-                crate::files::create(std::path::Path::new(&path), &bytes)?;
+                crate::files::Workspace::configured(config)?
+                    .with_file(std::path::Path::new(&path), |file| {
+                        crate::files::create(file, &bytes)
+                    })?;
                 Ok(format!("Saved PNG to {path:?}"))
             }
-            Self::Read { path } => crate::files::read_text(std::path::Path::new(&path)),
+            Self::Read { path } => crate::files::Workspace::configured(config)?
+                .with_file(std::path::Path::new(&path), crate::files::read_text),
             Self::Open { desktop_id } => {
                 if !desktop_id.ends_with(".desktop")
                     || !desktop_id
@@ -354,7 +384,9 @@ impl Action {
                 Ok(format!("Power request submitted: {verb}"))
             }
             Self::Execute { program, args } => {
-                let output = command(
+                let workspace = crate::files::Workspace::configured(config)?;
+                let output = crate::terminal::run(
+                    workspace.root(),
                     &program,
                     &args.iter().map(String::as_str).collect::<Vec<_>>(),
                 )
@@ -366,26 +398,36 @@ impl Action {
                 }
             }
             Self::Create { path, content } => {
-                crate::files::create(std::path::Path::new(&path), content.as_bytes())?;
+                crate::files::Workspace::configured(config)?
+                    .with_file(std::path::Path::new(&path), |file| {
+                        crate::files::create(file, content.as_bytes())
+                    })?;
                 Ok(format!("Created {path:?}"))
             }
             Self::Edit { path, old, new } => {
-                crate::files::replace(std::path::Path::new(&path), &old, &new)?;
+                crate::files::Workspace::configured(config)?
+                    .with_file(std::path::Path::new(&path), |file| {
+                        crate::files::replace(file, &old, &new)
+                    })?;
                 Ok(format!("Updated {path:?}"))
             }
             Self::Search { query } => crate::research::search(config, &query).await,
             Self::Research { .. } => {
                 Err("Research synthesis requires the assistant inference session".into())
             }
+            Self::Mcp {
+                server,
+                tool,
+                arguments,
+            } => crate::mcp::call(config, &server, &tool, arguments).await,
             Self::Github { repository } => crate::research::github(&repository).await,
             Self::Youtube { id } => crate::research::youtube(&id).await,
             Self::Extract { url } => crate::research::extract(&url).await,
             Self::Find { directory, pattern } => {
-                let directory = std::fs::canonicalize(directory)?;
-                if !directory.is_dir() {
-                    return Err("Search root must be a directory".into());
-                }
-                let result = command(
+                let directory = crate::files::Workspace::configured(config)?
+                    .directory(std::path::Path::new(&directory))?;
+                let result = crate::terminal::run(
+                    &directory,
                     "fd",
                     &[
                         "--glob",
@@ -395,7 +437,7 @@ impl Action {
                         "never",
                         "--",
                         &pattern,
-                        &directory.to_string_lossy(),
+                        ".",
                     ],
                 )
                 .await?;

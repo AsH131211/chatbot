@@ -3,15 +3,16 @@ set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 binary=${JARVIS_BIN:-"$project/target/release/jarvis"}
-mode=${1:-both}
+mode=${1:-gui}
+export JARVIS_VOICE_HOME=${JARVIS_VOICE_HOME:-"$project/voice"}
+export JARVIS_WORKSPACE_ROOT=${JARVIS_WORKSPACE_ROOT:-"$project"}
 
 if [[ "$mode" == "--help" || "$mode" == "-h" ]]; then
     cat <<'HELP'
-Usage: ./jarvis.sh [both|gui|cli|settings|ask TEXT|tool JSON|confirm ID|status]
+Usage: ./jarvis.sh [both|gui|capsule|cli|settings|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|status|mcp]
 
-With no arguments, open the capsule and start a CLI prompt in the current
-terminal. Both use the same daemon and conversation. Press Ctrl+D to exit
-the terminal prompt. The daemon remains available for the capsule and CLI.
+With no arguments, open the browser UI. Use ./jarvis.sh cli for a terminal
+prompt, or ./jarvis.sh both to open both interfaces.
 HELP
     exit 0
 fi
@@ -21,8 +22,12 @@ if [[ ! -x "$binary" ]]; then
     exit 1
 fi
 
+if [[ "$mode" == "mcp" ]]; then
+    exec "$binary" mcp
+fi
+
 case "$mode" in
-    both|gui|cli|settings|ask|tool|confirm|status|interrupt|cancel|forget|reload) ;;
+    both|gui|capsule|cli|settings|ask|agent|web|terminal|tool|confirm|status|interrupt|cancel|forget|reload) ;;
     *) printf 'Unknown launcher mode: %s. See ./jarvis.sh --help.\n' "$mode" >&2; exit 2 ;;
 esac
 
@@ -60,10 +65,16 @@ case "$mode" in
         mkdir -p -- "$state_dir"
         nohup "$binary" ui </dev/null >>"$state_dir/ui.log" 2>&1 &
         ;;
-    gui) exec "$binary" ui ;;
+    gui) if (( $# )); then shift; fi; exec "$binary" ui "$@" ;;
     cli) ;;
     *) exec "$binary" "$@" ;;
 esac
+
+"$binary" session &
+session_pid=$!
+trap 'kill "$session_pid" 2>/dev/null || true; wait "$session_pid" 2>/dev/null || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 printf 'JARVIS CLI. Ctrl+D exits. Use /confirm ID or /cancel for a pending action.\n'
 while IFS= read -r -p 'JARVIS > ' line; do

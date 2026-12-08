@@ -6,12 +6,13 @@ extern void jarvis_poll(void);
 extern void jarvis_audio_start(void);
 extern void jarvis_watch_daemon(void);
 extern void jarvis_audio_toggle(void);
+extern void jarvis_reply_audio(gboolean enabled);
 extern void jarvis_settings_load(void);
 extern void jarvis_settings_save(const char *text);
 
 static GtkWidget *window, *entry, *card, *answer, *status, *scope, *actions, *settings;
 static GtkTextBuffer *config_buffer;
-static GtkWidget *config_status, *mic;
+static GtkWidget *config_status, *mic, *source_list;
 static guint64 pending;
 static gboolean busy;
 static guint animation_source;
@@ -33,6 +34,9 @@ void capsule_event(int kind, const char *text, guint64 id) {
     GtkTextIter end;
     switch (kind) {
     case 0:
+        while (gtk_widget_get_first_child(source_list))
+            gtk_box_remove(GTK_BOX(source_list), gtk_widget_get_first_child(source_list));
+        gtk_widget_set_visible(source_list, FALSE);
         gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(answer)), "", -1);
         gtk_widget_set_visible(card, FALSE);
         gtk_widget_set_visible(actions, FALSE);
@@ -76,6 +80,23 @@ void capsule_event(int kind, const char *text, guint64 id) {
     case 10:
         gtk_label_set_text(GTK_LABEL(status), text);
         break;
+    case 14: {
+        char **parts = g_strsplit(text, "\n", 2);
+        if (parts[1] && (g_str_has_prefix(parts[0], "https://") || g_str_has_prefix(parts[0], "http://"))) {
+            GtkWidget *link = gtk_link_button_new_with_label(parts[0], parts[1]);
+            gtk_widget_set_halign(link, GTK_ALIGN_START);
+            GtkWidget *label = gtk_button_get_child(GTK_BUTTON(link));
+            if (GTK_IS_LABEL(label)) {
+                gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+                gtk_label_set_max_width_chars(GTK_LABEL(label), 52);
+            }
+            gtk_box_append(GTK_BOX(source_list), link);
+            gtk_widget_set_visible(source_list, TRUE);
+            gtk_widget_set_visible(card, TRUE);
+        }
+        g_strfreev(parts);
+        break;
+    }
     case 13:
         g_application_quit(G_APPLICATION(gtk_window_get_application(GTK_WINDOW(window))));
         break;
@@ -148,6 +169,14 @@ static void dismiss(GtkButton *button, gpointer data) {
     (void)button;
     (void)data;
     jarvis_submit("/cancel");
+}
+
+static void toggle_reply_audio(GtkToggleButton *toggle, gpointer data) {
+    (void)data;
+    gboolean enabled = gtk_toggle_button_get_active(toggle);
+    gtk_button_set_icon_name(GTK_BUTTON(toggle), enabled ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic");
+    gtk_widget_set_tooltip_text(GTK_WIDGET(toggle), enabled ? "Speak replies: on" : "Speak replies: off");
+    jarvis_reply_audio(enabled);
 }
 
 static void toggle_mic(GtkButton *button, gpointer data) {
@@ -231,6 +260,7 @@ static void activate(GtkApplication *app, gpointer data) {
         ".shell entry {background:#182234;color:#eef6ff;border:1px solid #303f58;border-radius:18px;padding:5px 12px;}"
         ".shell button {background:#202d43;color:#cfdef8;border:0;border-radius:17px;min-width:30px;}"
         ".shell button:hover {background:#334968;}"
+        ".shell button:checked {color:#81f0df;background:#193740;}"
         ".shell button.mic-on {color:#81f0df;background:#193740;}"
         ".result {background:#151f30;border:1px solid #2d3b53;border-radius:17px;padding:12px;}"
         ".result textview,.result text {background:transparent;color:#e7effd;}"
@@ -271,6 +301,12 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_widget_set_tooltip_text(mic, "Microphone off. Click to enable.");
     g_signal_connect(mic, "clicked", G_CALLBACK(toggle_mic), NULL);
     gtk_box_append(GTK_BOX(bar), mic);
+    GtkWidget *speak = gtk_toggle_button_new();
+    gtk_button_set_icon_name(GTK_BUTTON(speak), "audio-volume-muted-symbolic");
+    gtk_widget_set_tooltip_text(speak, "Speak replies: off");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(speak), GTK_ACCESSIBLE_PROPERTY_LABEL, "Speak replies", -1);
+    g_signal_connect(speak, "toggled", G_CALLBACK(toggle_reply_audio), NULL);
+    gtk_box_append(GTK_BOX(bar), speak);
     gtk_box_append(GTK_BOX(bar), button("■", "Interrupt", G_CALLBACK(stop)));
     gtk_box_append(GTK_BOX(bar), button("⚙", "Settings", G_CALLBACK(open_settings)));
     status = gtk_label_new("JARVIS");
@@ -290,6 +326,9 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(answer), FALSE);
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(answer), GTK_WRAP_WORD_CHAR);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), answer);
+    source_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_box_append(GTK_BOX(card), source_list);
+    gtk_widget_set_visible(source_list, FALSE);
     actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_append(GTK_BOX(card), actions);
     gtk_box_append(GTK_BOX(actions), button("Confirm", "Run the displayed action", G_CALLBACK(confirm)));

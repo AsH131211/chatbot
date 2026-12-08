@@ -1,94 +1,97 @@
 # JARVIS
 
-JARVIS is a local desktop assistant for Wayland. It runs a Rust daemon for inference, permissions, tools and session memory, with a native GTK4 layer-shell capsule and a separate settings window. The CLI and capsule use the same private Unix socket and conversation. The application is independent of Quickshell.
+JARVIS is a local AI assistant for Linux. Its browser interface brings together chat, document questions, web research, and tool use. A Rust daemon connects to llama.cpp and manages conversation context, permissions, and local tools over a private Unix socket. The same daemon serves the CLI and the optional GTK4 Wayland capsule.
 
-## Build and run on CachyOS
+## Quick start
 
-Build dependencies are Rust, a C compiler, pkg-config, GTK4, gtk4-layer-shell and libxml2. Use a recent llama.cpp `llama-server` build for the local model. The optional features below specify their runtime dependencies.
+You need a Rust toolchain with Cargo, a C compiler, `pkg-config`, and development files for GTK4, gtk4-layer-shell, and libxml2. Run the launcher from your desktop session with `XDG_RUNTIME_DIR` set and a default browser configured.
+
+Start `llama-server` with an instruct GGUF model. JARVIS defaults to a server at `127.0.0.1:8080`.
+
+```sh
+llama-server -m /absolute/path/to/model.gguf --host 127.0.0.1 --port 8080
+```
+
+In another terminal, from the project root:
 
 ```sh
 cargo build --release --locked
-target/release/jarvis settings
+./jarvis.sh
 ```
 
-With no model path configured, JARVIS uses a running llama.cpp server at `127.0.0.1:8080`. Set `main_server_port` to select another local port, and set `JARVIS_MAIN_API_KEY` in the daemon environment if required. For a server managed by JARVIS, leave `main_server_port` unset and set `main_model` to an absolute GGUF path. On the development machine, the existing Meta Llama 3.1 8B Instruct Q4_K_M model ran with `gpu_layers: 0`, `threads: 6` and `context_tokens: 2048`.
+The launcher starts or reuses the daemon and opens the browser interface. To open it manually, run `./jarvis.sh gui --print-url`. Keep the printed URL private because it contains the session access token.
 
-```sh
-target/release/jarvis serve
-```
-
-Use `./jarvis.sh` to start or reuse the daemon, open the capsule, and get a CLI prompt in the current terminal. Use `./jarvis.sh gui` for the capsule alone, `./jarvis.sh cli` for the terminal prompt, or `./jarvis.sh ask 'show system stats'` for a single request. Both interfaces share the same session. The launcher writes daemon and background capsule logs to `${XDG_STATE_HOME:-~/.local/state}/jarvis/`.
-
-You can also run the binary directly to open the capsule or submit a request.
-
-```sh
-target/release/jarvis ui
-target/release/jarvis ask 'Give me a short description of how memory works.'
-target/release/jarvis tool '{"action":"system"}'
-```
-
-Enter sends a request, Escape hides the capsule, Ctrl+Q or **Quit JARVIS** in Settings closes the GUI, and the square button interrupts the current capsule request or playback. The GUI closes when its connected daemon exits. `jarvis ui` reactivates the running capsule. In **Ryoku Hub → Keybinds**, bind your chosen shortcut to `jarvis ui` using the installed binary path if needed. There is no shortcut registered by default.
-
-`jarvis config` prints effective settings. The settings file is `${XDG_CONFIG_HOME:-~/.config}/jarvis/config.json`. Set `JARVIS_CONFIG` to override it. The settings window validates JSON and applies updates to the running daemon. The CLI can reload changes with `jarvis reload`.
-
-For installation under `~/.local/bin`, use `cargo install --locked --path . --root ~/.local`. The [user service](packaging/jarvis.service) and [desktop entry](packaging/local.jarvis.Assistant.desktop) can be installed in `~/.config/systemd/user/` and `~/.local/share/applications/` respectively. The daemon needs the graphical session's `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE` for desktop actions. Launching `jarvis serve` from a terminal in the session inherits them.
-
-## Models and resource limits
-
-- **Main model.** Use an instruct GGUF with an embedded chat template. `gpu_layers` controls llama.cpp offload. On the RTX 3050 4 GB, start with a smaller 2–4B Q4 model or partial offload and verify headroom with `llama-server --list-devices` and `nvidia-smi`. Use a CUDA-enabled build to enable GPU acceleration.
-- **Command model.** Set `command_model` to a small instruct GGUF for CPU-only structured routing. Qwen2.5 0.5B Instruct Q4_0 is a candidate that uses the same llama.cpp process contract. Cactus Needle is substantially smaller and has a dedicated structured-output runtime. The current Needle 3 distribution uses its own engine and `.cact` weights. JARVIS uses one inference backend for both GGUF roles. [Qwen GGUF releases](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/tree/main) · [Cactus runtime documentation](https://github.com/cactus-compute/cactus/blob/main/llms.txt)
-- **Vision.** Set `vision_model` and `vision_projector` to matching local GGUF files. A small llama.cpp-supported multimodal model such as SmolVLM 256M is a candidate for basic description. Vision starts on demand on CPU and releases the model when the request ends. [llama.cpp multimodal support](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md)
-- Main and command servers start lazily, share no GPU allocations, and use llama.cpp’s idle sleep after five minutes. The router falls back to conversation for unrecognised output and uses a bounded tool set. Session history is held in memory. `jarvis forget` clears history, drops the model processes and discards cached OCR.
-
-## Local voice
-
-Enable `voice` in Settings or click the microphone to enable it for the session. Set `ten_vad_library` to the native TEN VAD library and `whisper_model` to an English whisper.cpp model such as `ggml-base.en.bin`. The runtime needs `pw-cat`, `whisper-cli`, `paplay`, and the shared libraries used by the chosen TEN VAD build. The x86-64 TEN release tested here links libc++ and libc++abi.
-
-Set `piper_model` to the path of a local Piper voice, with its companion JSON file beside it. JARVIS suggests the British male `en_GB-alan-medium` voice. It uses eSpeak NG when a Piper model is absent. [Piper voice catalogue](https://huggingface.co/rhasspy/piper-voices/blob/main/voices.json)
-
-The wake phrase is detected from locally transcribed VAD segments. Say **JARVIS** followed by the request, or say the phrase and then speak the request after the capsule opens. Follow-ups stay active for 20 seconds after each recognised utterance. Captions appear when Whisper finishes a segment. Responses stream as text and the voice uses sentence-sized chunks.
-
-For speaker playback with voice interruption, provide `capture_device` and `playback_device` for a matched PipeWire WebRTC echo-cancel source and sink. The capture source can include upstream noise suppression. With the default devices, JARVIS suppresses microphone interpretation during its own speech. Capture and playback stay local. [PipeWire echo cancellation](https://docs.pipewire.org/page_module_echo_cancel.html) · [TEN VAD](https://github.com/TEN-framework/ten-vad) · [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
-
-## Tools and permissions
-
-Exact read-only requests such as “show system resource usage”, “list displays”, and “what is the current volume?” run locally without loading or calling a model. Other typed or spoken prompts can use the command model for supported simple operations. Every tool is also available through `jarvis tool '<JSON>'` and through `/tool <JSON>` in the capsule.
-
-| Tool | Example payload |
+| Command | Purpose |
 | --- | --- |
-| Desktop state | `{"action":"windows"}`, `{"action":"active_window"}`, `{"action":"workspaces"}`, `{"action":"displays"}` |
-| System state | `{"action":"system"}`, `{"action":"processes"}`, `{"action":"volume"}`, `{"action":"wifi"}`, `{"action":"bluetooth"}`, `{"action":"media"}` |
-| Desktop controls | `{"action":"open","desktop_id":"org.gnome.Nautilus.desktop"}`, `{"action":"switch","workspace":2}`, `{"action":"set_volume","percent":30}` |
-| Connectivity and power | `{"action":"wifi_radio","enabled":true}`, `{"action":"bluetooth_power","enabled":true}`, `{"action":"power","operation":"suspend"}` |
-| Media and clipboard | `{"action":"playback","operation":"pause"}`, `{"action":"clipboard"}`, `{"action":"copy","text":"Draft"}` |
-| Process execution | `{"action":"execute","program":"pacman","args":["-Q","gtk4"]}` |
-| Files | `{"action":"find","directory":"/home/me","pattern":"*.md"}`, `{"action":"read","path":"/tmp/notes.txt"}`, `{"action":"create","path":"/tmp/notes.txt","content":"Draft"}`, `{"action":"edit","path":"/tmp/notes.txt","old":"Draft","new":"Final"}` |
-| Notifications and timers | `{"action":"notify","title":"JARVIS","message":"Build complete"}`, `{"action":"timer","seconds":300,"label":"Check the build"}` |
-| Screen | `{"action":"screen"}`, `{"action":"screenshot","path":"/tmp/window.png"}`, `{"action":"describe_screen","question":"What is shown?"}` |
-| Web | `{"action":"search","query":"llama.cpp documentation"}`, `{"action":"extract","url":"https://example.com/"}`, `{"action":"research","query":"What changed in GTK 4.24?"}` |
-| GitHub and YouTube | `{"action":"github","repository":"ggml-org/llama.cpp"}`, `{"action":"youtube","id":"dQw4w9WgXcQ"}` |
+| `./jarvis.sh` | Open the browser UI |
+| `./jarvis.sh settings` | Open Settings in the browser |
+| `./jarvis.sh cli` | Start an interactive terminal prompt |
+| `./jarvis.sh both` | Open the browser UI and terminal prompt |
+| `./jarvis.sh capsule` | Open the GTK4 Wayland capsule |
+| `./jarvis.sh ask "Show system resource usage"` | Send a single prompt |
+| `./jarvis.sh status` | Check the daemon |
 
-System mutations, process execution, file access, clipboard access, capture and network requests require a one-use approval bound to the displayed action. Approvals expire after 90 seconds. Use the capsule buttons, `jarvis confirm ID`, or `jarvis cancel`. The daemon runs with the current user's privileges. Package management and process signals can be issued as explicit commands through the approval flow. The process tool runs an argument vector, with a bounded output size and deadline.
+## Using JARVIS
 
-Screen capture is off until `screen_capture` is enabled. Capture is cropped to the active window's visible screen region. `screen_exclusions` blocks matching application classes and overlapping excluded windows on the same workspace. Set `screen_poll_seconds` between 5 and 300 to enable background OCR with change detection. The daemon keeps its latest OCR result in RAM. Explicit screen requests recheck the active application and frame before displaying the result or using a local vision model. A requested screenshot can save a private PNG to a new file. The cropped image can include compositor overlays.
+- **Chat** handles conversation and local questions such as system load, disk space, and directory contents. Use **Attach** to add up to four files, each up to 4 MiB. Text PDFs use `pdftotext`, DOCX uses Python 3, and UTF-8 text files can be attached directly. Scanned PDFs need OCR before upload.
+- **Agent** lets a model with tool-calling support propose a local tool action. Use a compatible llama.cpp model and Jinja chat template. Configure available tools in the browser.
+- **Research** runs a SearXNG search, reads selected pages, and streams an answer with citations. Configure the endpoint under `web_search.searxng.base_url` and enable JSON responses in SearXNG under `search.formats`. The default endpoint is `http://127.0.0.1:8888`. Search queries go to the configured SearXNG instance.
+- **MCP connections** accepts numeric loopback Streamable HTTP endpoints. Discover and enable the tools you want to make available to Agent. For clients that need a stdio server, `./jarvis.sh mcp` exposes the read-only `system_status` and `list_processes` tools.
 
-`system_notifications` enables suggestions when system RAM or root filesystem space runs low. Timers and reminders are session-scoped. Notifications use `notify-send`. Other tools use `hyprctl`, `gtk-launch`, `wpctl`, `nmcli`, `bluetoothctl`, `playerctl`, `wl-copy`, `wl-paste`, `fd`, `grim`, `tesseract` and `yt-dlp` as required by the selected operation.
+### Workspace and approvals
 
-Set `search_url` to a SearXNG search endpoint that supports JSON to enable search and research. Search sends the approved query to that endpoint. Research passes the returned excerpts to the local model, asks for numbered citations, and includes the source URLs. Page extraction reads the HTML returned by the supplied URL. GitHub looks up public repository metadata, and YouTube retrieves video metadata via yt-dlp. [SearXNG search API](https://docs.searxng.org/dev/search_api.html)
+The project launcher sets `JARVIS_WORKSPACE_ROOT` to the project directory by default. Set that variable before starting the daemon or specify `workspace_root` in Settings to use a different directory. Scoped file reads, edits, screenshot exports, terminal commands, and desktop changes require approval. Confirm from the UI or use `./jarvis.sh confirm ID`. Each approval applies to one action and expires after 90 seconds.
 
-## Verification
+Terminal commands require Bubblewrap with unprivileged user namespaces on x86-64. The sandbox mounts the workspace read-only at `/workspace` and blocks network access. Confirmed file tools can make edits through their own workspace controls. Screen capture is disabled by default. Desktop actions depend on the graphical session and the utilities needed for the requested action.
+
+## Configuration
+
+Open **Settings** in the browser or edit `${XDG_CONFIG_HOME:-~/.config}/jarvis/config.json`. Set `JARVIS_CONFIG` to use another file. Use `target/release/jarvis config` to print effective settings and `./jarvis.sh reload` after a manual edit.
+
+| Setting | Purpose |
+| --- | --- |
+| `main_server_port` | Use an existing loopback llama.cpp server on this port |
+| `main_model` | Use an absolute GGUF path with a JARVIS-managed `llama-server`. Leave `main_server_port` unset for this mode |
+| `command_model` | Use a separate GGUF for local command routing |
+| `vision_model`, `vision_projector` | Set matching GGUF files for local screen description |
+| `web_search.mode` | Choose `auto`, `always`, or `off` for automatic research |
+| `web_search.searxng.podman_container` | Name an existing Podman container for session-managed search. Set to `null` to manage SearXNG yourself |
+
+Set `JARVIS_MAIN_API_KEY` in the daemon environment if the llama.cpp server requires authentication. Restart the daemon after changing its environment or the SearXNG container startup settings.
+
+### Optional local voice
+
+The browser can dictate into the composer and speak replies using local models. The native capsule also supports wake-word activation. Extract the [Sherpa-ONNX streaming Zipformer 20M bundle](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/zipformer-transducer-models.html) named `sherpa-onnx-streaming-zipformer-en-20M-2023-02-17` into the project root. Then run:
+
+```sh
+./scripts/setup-voice.sh
+./jarvis.sh
+```
+
+The setup script installs the TEN runtime and Kokoro model. It requires `curl`, `unzip`, `uv`, shared-library Python, and the x86-64 TEN VAD runtime dependencies `libc++` and `libc++abi`. Pitch shifting uses FFmpeg with the Rubber Band filter. Use **Dictate** or **Speak replies** in the browser to enable the corresponding feature.
+
+## Development
+
+| Path | Contents |
+| --- | --- |
+| `src/` | Rust daemon, CLI, local tools, and browser API |
+| `frontend/` | Browser HTML, CSS, and JavaScript embedded in the Rust binary |
+| `native/` | GTK4 capsule and HTML extraction |
+| `voice/ten/` | TEN voice graph and JARVIS voice extension |
+| `scripts/` | Voice setup and smoke checks |
+| `packaging/` | systemd user service and desktop launcher |
 
 ```sh
 cargo fmt --check
 cargo clippy --locked -- -D warnings
-scripts/smoke.sh target/release/jarvis /absolute/path/to/model.gguf
-scripts/smoke.sh target/release/jarvis /absolute/path/to/model.gguf /absolute/path/to/router.gguf
+cargo test --locked
+node --check frontend/app.js
 ```
 
-The smoke script uses a fresh IPC directory, edits a disposable file through confirmation, checks that a confirmation is single-use, and times real inference and a follow-up. With a command model it also checks read-only routing and whether a volume change produces a confirmation request. `jarvis check-vad LIB INPUT.pcm` measures native TEN inference on 16 kHz mono signed 16-bit PCM.
+After building in release mode, run `scripts/smoke-workspace.sh target/release/jarvis` to exercise workspace permissions. Run `scripts/smoke.sh target/release/jarvis /absolute/path/to/model.gguf` for inference and IPC checks. With the voice runtime installed, `python3 scripts/smoke-ten.py` checks the voice graph with prepared audio.
 
-On CachyOS with the Ryzen 7 7435HS, the 8B Q4_K_M model and six CPU threads returned a cold reply in 6.06 s and a warm follow-up in 1.89 s on short prompts, at approximately 6 generated tokens/s. Hyprland confirmed the native layer surface and separate settings window. The CUDA-enabled build reported no available CUDA device. The small Qwen weights download timed out, so the structured-routing smoke test used the available 8B GGUF in both roles. The two-server test returned a system card, gated a proposed volume change and routed a reasoning prompt to the main model. TEN VAD processed 182 frames of synthesised speech in 15.09 ms and detected zero speech frames in 100 silent frames. Page extraction was verified over local HTTP and repository lookup against GitHub's public API.
+Frontend changes require rebuilding the binary and starting a fresh JARVIS browser server. The browser server exits when the daemon stops.
 
-CUDA inference, the small-model benchmark, microphone-to-reply playback, the local vision model and a live SearXNG instance still need end-to-end verification. The voice pipeline embeds TEN VAD and uses Rust orchestration with isolated local engines. Wake detection uses ASR, so detection happens at segment boundaries rather than through a dedicated keyword model.
+### Desktop installation
 
-With the existing Qwen server on port 8080, five warm runs of “show system resource usage” had a median completion time of 44 ms through the local tool, down from 1.70 s through the prior model route. A short arithmetic reply remained about 130 ms end to end. The measurements include CLI startup and IPC.
+Install the binary with `cargo install --locked --path . --root ~/.local` and ensure `~/.local/bin` is on your session's PATH. Copy the [user service](packaging/jarvis.service) to `~/.config/systemd/user/` and the [desktop launcher](packaging/local.jarvis.Assistant.desktop) to `~/.local/share/applications/`. Start the daemon in your graphical session before using the desktop launcher. Desktop integrations need the session's Wayland environment and, for Hyprland actions, `HYPRLAND_INSTANCE_SIGNATURE`.

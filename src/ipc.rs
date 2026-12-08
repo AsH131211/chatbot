@@ -1,4 +1,4 @@
-use crate::{Result, assistant::Assistant};
+use crate::{Result, assistant::Assistant, config::Config, research::container::Container};
 use serde::{Deserialize, Serialize};
 use std::{
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
@@ -17,9 +17,19 @@ use tokio::{
 pub enum Event {
     Text(String),
     Card(String),
+    Sources(Vec<SourceLink>),
+    Activity { title: String, detail: String },
     Confirmation { id: u64, description: String },
     Error(String),
     Done,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct SourceLink {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<usize>,
+    pub title: String,
+    pub url: String,
 }
 
 fn directory() -> Result<PathBuf> {
@@ -39,6 +49,9 @@ pub async fn check_socket() -> Result<()> {
 pub async fn connect(input: &str) -> Result<BufReader<UnixStream>> {
     let mut stream = UnixStream::connect(socket()?).await?;
     let mut bytes = serde_json::to_vec(input)?;
+    if bytes.len() >= 65536 {
+        return Err("Request exceeds the 64 KiB IPC limit".into());
+    }
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
     Ok(BufReader::new(stream))
@@ -52,7 +65,7 @@ pub async fn next(reader: &mut BufReader<UnixStream>) -> Result<Option<Event>> {
     Ok(Some(serde_json::from_str(&line)?))
 }
 
-pub async fn serve(assistant: Assistant) -> Result<()> {
+pub async fn serve(config: Config) -> Result<()> {
     let directory = directory()?;
     match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
@@ -82,27 +95,48 @@ pub async fn serve(assistant: Assistant) -> Result<()> {
         }
         std::fs::remove_file(&socket)?;
     }
+    let assistant = Arc::new(Mutex::new(Assistant::new(config.clone())?));
     let listener = UnixListener::bind(socket)?;
-    let assistant = Arc::new(Mutex::new(assistant));
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let (container, worker) = Container::start(&config);
     let (interrupt, _) = broadcast::channel(8);
     let limit = Arc::new(tokio::sync::Semaphore::new(16));
-    loop {
-        let (stream, _) = listener.accept().await?;
-        if stream.peer_cred()?.uid() != uid {
-            continue;
-        }
-        let Ok(permit) = limit.clone().try_acquire_owned() else {
-            continue;
-        };
-        let assistant = assistant.clone();
-        let interrupt = interrupt.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = session(stream, assistant, interrupt).await {
-                eprintln!("IPC: {error}");
+    let accept = async {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            if stream.peer_cred()?.uid() != uid {
+                continue;
             }
-        });
+            let Ok(permit) = limit.clone().try_acquire_owned() else {
+                continue;
+            };
+            let assistant = assistant.clone();
+            let interrupt = interrupt.clone();
+            let container = container.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                if let Err(error) = session(stream, assistant, interrupt, container).await {
+                    eprintln!("IPC: {error}");
+                }
+            });
+        }
+    };
+    let result = tokio::select! {
+        result = accept => result,
+        result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+        _ = terminate.recv() => Ok(()),
+    };
+    drop(listener);
+    container.shutdown(worker).await;
+    result
+}
+
+pub async fn hold_session() -> Result<BufReader<UnixStream>> {
+    let mut reader = connect("/session").await?;
+    if !matches!(next(&mut reader).await?, Some(Event::Done)) {
+        return Err("JARVIS daemon did not accept the session".into());
     }
+    Ok(reader)
 }
 
 async fn send(writer: &mut tokio::net::unix::OwnedWriteHalf, event: &Event) -> Result<()> {
@@ -116,6 +150,7 @@ async fn session(
     stream: UnixStream,
     assistant: Arc<Mutex<Assistant>>,
     interrupt: broadcast::Sender<()>,
+    container: Container,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader).take(65537);
@@ -128,7 +163,12 @@ async fn session(
         return Err("Invalid request frame".into());
     }
     let input: String = serde_json::from_str(&line)?;
-    if input == "/watch" {
+    if input == "/watch" || input == "/session" {
+        let _lease = if input == "/session" {
+            container.acquire().await
+        } else {
+            None
+        };
         send(&mut writer, &Event::Done).await?;
         let _ = reader.read(&mut [0]).await?;
         return Ok(());
@@ -140,6 +180,15 @@ async fn session(
     let mut interrupt = interrupt.subscribe();
     let (events, mut queue) = mpsc::unbounded_channel();
     let work = async {
+        let _lease = if !input.starts_with('/')
+            || ["/web ", "/agent ", "/confirm "]
+                .iter()
+                .any(|prefix| input.starts_with(prefix))
+        {
+            container.acquire().await
+        } else {
+            None
+        };
         let mut assistant = assistant.lock().await;
         assistant.handle(input.trim(), &events).await
     };

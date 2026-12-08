@@ -7,7 +7,7 @@ static gboolean tagged(xmlNode *node, const char *name) {
 }
 
 static gboolean omitted(xmlNode *node) {
-    return tagged(node, "script") || tagged(node, "style") || tagged(node, "noscript") ||
+    return tagged(node, "head") || tagged(node, "script") || tagged(node, "style") || tagged(node, "noscript") ||
         tagged(node, "nav") || tagged(node, "aside") || tagged(node, "footer") ||
         tagged(node, "form") || tagged(node, "svg") || xmlHasProp(node, BAD_CAST "hidden");
 }
@@ -22,14 +22,16 @@ static xmlNode *article_root(xmlNode *node) {
     return NULL;
 }
 
-static void extract(xmlNode *node, GString *output) {
+static void extract(xmlNode *node, GString *output, gboolean pre) {
     for (; node && output->len < 12000; node = node->next) {
         if (node->type == XML_TEXT_NODE && node->content) {
             for (const char *cursor = (const char *)node->content; *cursor && output->len < 12000;
                     cursor = g_utf8_next_char(cursor)) {
                 gunichar character = g_utf8_get_char_validated(cursor, -1);
                 if (character == (gunichar)-1 || character == (gunichar)-2) break;
-                if (g_unichar_isspace(character)) {
+                if (pre && (character == '\n' || character == '\t' || character == ' ')) {
+                    g_string_append_unichar(output, character);
+                } else if (g_unichar_isspace(character)) {
                     if (output->len && !g_ascii_isspace(output->str[output->len - 1]))
                         g_string_append_c(output, ' ');
                 } else if (!g_unichar_iscntrl(character)) {
@@ -38,9 +40,11 @@ static void extract(xmlNode *node, GString *output) {
             }
         } else if (node->type == XML_ELEMENT_NODE && !omitted(node)) {
             gboolean block = tagged(node, "p") || tagged(node, "li") || tagged(node, "br") ||
-                tagged(node, "h1") || tagged(node, "h2") || tagged(node, "h3");
-            if (block && output->len) g_string_append_c(output, '\n');
-            extract(node->children, output);
+                tagged(node, "h1") || tagged(node, "h2") || tagged(node, "h3") ||
+                tagged(node, "h4") || tagged(node, "h5") || tagged(node, "h6") || tagged(node, "pre");
+            if (block && output->len && output->str[output->len - 1] != '\n')
+                g_string_append_c(output, '\n');
+            extract(node->children, output, pre || tagged(node, "pre"));
             if (block && output->len && output->str[output->len - 1] != '\n')
                 g_string_append_c(output, '\n');
         }
@@ -54,7 +58,7 @@ char *article_text(const char *bytes, int length) {
     GString *output = g_string_sized_new(1024);
     xmlNode *root = xmlDocGetRootElement(document);
     xmlNode *article = article_root(root);
-    extract(article ? article->children : root, output);
+    extract(article ? article->children : root, output, FALSE);
     xmlFreeDoc(document);
     return g_string_free(output, FALSE);
 }
