@@ -47,6 +47,7 @@ pub struct Searxng {
     pub safe_search: u8,
     pub categories: Vec<String>,
     pub engines: Vec<String>,
+    pub fallback_engines: Vec<String>,
 }
 
 impl Default for Searxng {
@@ -61,6 +62,7 @@ impl Default for Searxng {
             safe_search: 1,
             categories: vec!["general".into()],
             engines: Vec::new(),
+            fallback_engines: Vec::new(),
         }
     }
 }

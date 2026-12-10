@@ -1,7 +1,6 @@
 mod agent;
 mod assistant;
 mod attachments;
-mod audio;
 mod config;
 mod context;
 mod diagnostics;
@@ -10,9 +9,9 @@ mod inference;
 mod ipc;
 mod local_inspection;
 mod mcp;
+mod memory;
 mod permissions;
 mod research;
-mod ten_voice;
 mod terminal;
 mod tools;
 mod ui;
@@ -34,19 +33,13 @@ fn run() -> Result<()> {
     if mode == "capsule" {
         return ui::run(false);
     }
-    if mode == "check-vad" && args.len() == 3 {
-        return audio::check_vad(
-            std::path::Path::new(&args[1]),
-            std::path::Path::new(&args[2]),
-        );
-    }
     if mode == "config" {
         println!("{}", serde_json::to_string_pretty(&config::load()?)?);
         return Ok(());
     }
     if mode == "--help" {
         println!(
-            "jarvis [ui|capsule|settings|serve|status|config|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|interrupt|cancel|forget|reload|check-vad LIB PCM|check-speech TEXT|mcp]"
+            "jarvis [ui|capsule|settings|serve|status|config|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|interrupt|cancel|forget|reload|mcp]"
         );
         return Ok(());
     }
@@ -67,22 +60,6 @@ fn run() -> Result<()> {
         }
         if mode == "webui-serve" {
             return web_ui::serve().await;
-        }
-        if mode == "check-speech" {
-            let text = args[1..].join(" ");
-            if text.is_empty() {
-                return Err("Supply text to synthesize".into());
-            }
-            let config = config::load()?;
-            let (rate, pcm) = ten_voice::synthesize_without_capture(text, &config)
-                .await
-                .ok_or("TEN speech models are unavailable")??;
-            let pcm = audio::shift_pitch(rate, pcm, config.voice_pitch_semitones).await?;
-            println!(
-                "Generated {:.2} seconds of mono speech at {rate} Hz",
-                pcm.len() as f64 / (2.0 * f64::from(rate))
-            );
-            return Ok(());
         }
         if mode == "status" {
             ipc::check_socket().await?;
@@ -126,7 +103,8 @@ fn run() -> Result<()> {
                     }
                 }
                 ipc::Event::Card(text) => println!("{}", terminal_text(&text)),
-                ipc::Event::Activity { title, detail } => {
+                ipc::Event::Activity { title, detail }
+                | ipc::Event::ResearchProgress { title, detail } => {
                     eprintln!("{} · {}", terminal_text(&title), terminal_text(&detail))
                 }
                 ipc::Event::Confirmation { id, description } => {

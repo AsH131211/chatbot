@@ -192,8 +192,6 @@ pub async fn serve() -> Result<()> {
         .route("/api/settings", get(settings).put(save_settings))
         .route("/api/tools", get(|| async { Json(crate::agent::BUILTINS) }))
         .route("/api/mcp/discover", post(discover_mcp))
-        .route("/api/speech", post(speech))
-        .route("/api/transcribe", post(transcribe))
         .layer(DefaultBodyLimit::max(attachments::MAX_UPLOAD))
         .layer(middleware::from_fn_with_state(session.clone(), guard))
         .with_state(session);
@@ -231,7 +229,7 @@ async fn guard(State(state): State<WebState>, request: Request, next: Next) -> R
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"));
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -242,7 +240,7 @@ async fn guard(State(state): State<WebState>, request: Request, next: Next) -> R
     );
     headers.insert(
         "permissions-policy",
-        HeaderValue::from_static("camera=(), microphone=(self), geolocation=()"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
     response
 }
@@ -335,6 +333,7 @@ async fn remove(State(state): State<WebState>, Path(id): Path<u64>) -> StatusCod
 
 #[derive(Deserialize)]
 struct Chat {
+    #[serde(default)]
     message: String,
     #[serde(default)]
     attachments: Vec<u64>,
@@ -342,7 +341,7 @@ struct Chat {
 
 async fn chat(State(state): State<WebState>, Json(input): Json<Chat>) -> Response {
     let message = input.message.trim();
-    if message.is_empty() || message.len() > 8192 {
+    if (message.is_empty() && input.attachments.is_empty()) || message.len() > 8192 {
         return error(StatusCode::BAD_REQUEST, "Enter a message of up to 8 KiB");
     }
     if input.attachments.is_empty() {
@@ -354,9 +353,14 @@ async fn chat(State(state): State<WebState>, Json(input): Json<Chat>) -> Respons
     {
         return error(
             StatusCode::BAD_REQUEST,
-            "Ask a question with up to four attached files. Detach files before running commands.",
+            "Send up to four attached files with an optional question. Detach files before running commands.",
         );
     }
+    let message = if message.is_empty() {
+        "Summarise the attached files. Identify each file and highlight its main points."
+    } else {
+        message
+    };
     let (files, missing) = {
         let available = state.files.lock().await;
         let mut files = Vec::new();
@@ -483,90 +487,7 @@ async fn settings() -> Response {
 
 async fn save_settings(Json(data): Json<serde_json::Value>) -> Response {
     match crate::config::save(&data.to_string()) {
-        Ok(()) => {
-            crate::ten_voice::close_speech_only().await;
-            stream("/reload".into()).await
-        }
+        Ok(()) => stream("/reload".into()).await,
         Err(problem) => error(StatusCode::BAD_REQUEST, problem),
-    }
-}
-
-#[derive(Deserialize)]
-struct Speech {
-    text: String,
-}
-async fn speech(Json(input): Json<Speech>) -> Response {
-    if input.text.trim().is_empty() || input.text.chars().count() > 360 {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "Send between 1 and 360 characters of speech",
-        );
-    }
-    let result = async {
-        let config = crate::config::load()?;
-        let (rate, pcm) = crate::ten_voice::synthesize_without_capture(input.text, &config)
-            .await
-            .ok_or("Local TEN voice models are unavailable")??;
-        let pcm = crate::audio::shift_pitch(rate, pcm, config.voice_pitch_semitones).await?;
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(crate::audio::encode_wav(rate, pcm))
-    }
-    .await;
-    match result {
-        Ok(wav) => ([(header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
-        Err(problem) => error(StatusCode::SERVICE_UNAVAILABLE, problem),
-    }
-}
-
-async fn transcribe(body: Bytes) -> Response {
-    if body.is_empty() || body.len() > 1024 * 1024 {
-        return error(StatusCode::BAD_REQUEST, "Record up to 15 seconds of speech");
-    }
-    let format = if body.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        "matroska"
-    } else if body.starts_with(b"OggS") {
-        "ogg"
-    } else if body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WAVE") {
-        "wav"
-    } else if body.get(4..8) == Some(b"ftyp") {
-        "mov"
-    } else {
-        return error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Unsupported microphone recording format",
-        );
-    };
-    let result = async {
-        let pcm = crate::tools::run(
-            "ffmpeg",
-            &[
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-protocol_whitelist",
-                "pipe",
-                "-f",
-                format,
-                "-i",
-                "pipe:0",
-                "-t",
-                "15",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
-            Some(body.to_vec()),
-            480_000,
-        )
-        .await?;
-        crate::ten_voice::transcribe(&crate::config::load()?, pcm).await
-    }
-    .await;
-    match result {
-        Ok(text) => Json(serde_json::json!({"text": text})).into_response(),
-        Err(problem) => error(StatusCode::UNPROCESSABLE_ENTITY, problem),
     }
 }

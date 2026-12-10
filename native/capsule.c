@@ -3,30 +3,14 @@
 
 extern void jarvis_submit(const char *text);
 extern void jarvis_poll(void);
-extern void jarvis_audio_start(void);
 extern void jarvis_watch_daemon(void);
-extern void jarvis_audio_toggle(void);
-extern void jarvis_reply_audio(gboolean enabled);
 extern void jarvis_settings_load(void);
 extern void jarvis_settings_save(const char *text);
 
-static GtkWidget *window, *entry, *card, *answer, *status, *scope, *actions, *settings;
+static GtkWidget *window, *entry, *card, *answer, *status, *spinner, *actions, *settings;
 static GtkTextBuffer *config_buffer;
-static GtkWidget *config_status, *mic, *source_list;
+static GtkWidget *config_status, *source_list;
 static guint64 pending;
-static gboolean busy;
-static guint animation_source;
-
-static gboolean animate(gpointer data) {
-    (void)data;
-    if (!busy) {
-        animation_source = 0;
-        return G_SOURCE_REMOVE;
-    }
-    if (gtk_widget_get_visible(window)) gtk_widget_queue_draw(scope);
-    return G_SOURCE_CONTINUE;
-}
-static double level;
 static gboolean starting_settings;
 
 void capsule_event(int kind, const char *text, guint64 id) {
@@ -41,8 +25,7 @@ void capsule_event(int kind, const char *text, guint64 id) {
         gtk_widget_set_visible(card, FALSE);
         gtk_widget_set_visible(actions, FALSE);
         gtk_label_set_text(GTK_LABEL(status), "Thinking");
-        busy = TRUE;
-        if (!animation_source) animation_source = g_timeout_add(32, animate, NULL);
+        gtk_spinner_start(GTK_SPINNER(spinner));
         break;
     case 1:
         gtk_widget_set_visible(card, TRUE);
@@ -62,7 +45,7 @@ void capsule_event(int kind, const char *text, guint64 id) {
             (kind == 4 ? "Request ended" : "JARVIS"));
         break;
     case 5:
-        busy = FALSE;
+        gtk_spinner_stop(GTK_SPINNER(spinner));
         if (g_str_equal(gtk_label_get_text(GTK_LABEL(status)), "Responding") ||
             g_str_equal(gtk_label_get_text(GTK_LABEL(status)), "Thinking"))
             gtk_label_set_text(GTK_LABEL(status), "JARVIS");
@@ -72,13 +55,6 @@ void capsule_event(int kind, const char *text, guint64 id) {
         break;
     case 7:
         gtk_label_set_text(GTK_LABEL(config_status), text);
-        break;
-    case 8:
-        level = CLAMP(g_ascii_strtod(text, NULL), 0, 1);
-        gtk_widget_queue_draw(scope);
-        break;
-    case 10:
-        gtk_label_set_text(GTK_LABEL(status), text);
         break;
     case 14: {
         char **parts = g_strsplit(text, "\n", 2);
@@ -100,41 +76,6 @@ void capsule_event(int kind, const char *text, guint64 id) {
     case 13:
         g_application_quit(G_APPLICATION(gtk_window_get_application(GTK_WINDOW(window))));
         break;
-    case 12:
-        if (g_str_equal(text, "on")) {
-            gtk_widget_add_css_class(mic, "mic-on");
-            gtk_widget_set_tooltip_text(mic, "Microphone on. Click to mute.");
-        } else {
-            gtk_widget_remove_css_class(mic, "mic-on");
-            gtk_widget_set_tooltip_text(mic, "Microphone off. Click to enable.");
-        }
-        break;
-    case 11:
-        gtk_editable_set_text(GTK_EDITABLE(entry), text);
-        gtk_window_present(GTK_WINDOW(window));
-        break;
-    case 9:
-        gtk_label_set_text(GTK_LABEL(status), text);
-        gtk_window_present(GTK_WINDOW(window));
-        break;
-    }
-}
-
-static void draw_scope(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
-    (void)area;
-    (void)data;
-    double phase = g_get_monotonic_time() / 180000.0;
-    for (int index = 0; index < 7; ++index) {
-        double distance = ABS(index - 3) / 3.0;
-        double energy = busy ? (1 + sin(phase + index * .85)) * 2.1 : 0;
-        double length = 4 + (1 - distance) * (4 + energy + level * 13);
-        double x = width / 2.0 + (index - 3) * 4.3;
-        cairo_set_source_rgba(cr, .38 + distance * .29, .88 - distance * .24, 1, .96);
-        cairo_set_line_width(cr, 2.25);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_move_to(cr, x, (height - length) / 2.0);
-        cairo_line_to(cr, x, (height + length) / 2.0);
-        cairo_stroke(cr);
     }
 }
 
@@ -169,20 +110,6 @@ static void dismiss(GtkButton *button, gpointer data) {
     (void)button;
     (void)data;
     jarvis_submit("/cancel");
-}
-
-static void toggle_reply_audio(GtkToggleButton *toggle, gpointer data) {
-    (void)data;
-    gboolean enabled = gtk_toggle_button_get_active(toggle);
-    gtk_button_set_icon_name(GTK_BUTTON(toggle), enabled ? "audio-volume-high-symbolic" : "audio-volume-muted-symbolic");
-    gtk_widget_set_tooltip_text(GTK_WIDGET(toggle), enabled ? "Speak replies: on" : "Speak replies: off");
-    jarvis_reply_audio(enabled);
-}
-
-static void toggle_mic(GtkButton *button, gpointer data) {
-    (void)button;
-    (void)data;
-    jarvis_audio_toggle();
 }
 
 static void stop(GtkButton *button, gpointer data) {
@@ -260,8 +187,6 @@ static void activate(GtkApplication *app, gpointer data) {
         ".shell entry {background:#182234;color:#eef6ff;border:1px solid #303f58;border-radius:18px;padding:5px 12px;}"
         ".shell button {background:#202d43;color:#cfdef8;border:0;border-radius:17px;min-width:30px;}"
         ".shell button:hover {background:#334968;}"
-        ".shell button:checked {color:#81f0df;background:#193740;}"
-        ".shell button.mic-on {color:#81f0df;background:#193740;}"
         ".result {background:#151f30;border:1px solid #2d3b53;border-radius:17px;padding:12px;}"
         ".result textview,.result text {background:transparent;color:#e7effd;}"
         ".settings {padding:20px;}"
@@ -288,25 +213,13 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_window_set_child(GTK_WINDOW(window), shell);
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
     gtk_box_append(GTK_BOX(shell), bar);
-    scope = gtk_drawing_area_new();
-    gtk_widget_set_size_request(scope, 38, 30);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(scope), draw_scope, NULL, NULL);
-    gtk_box_append(GTK_BOX(bar), scope);
+    spinner = gtk_spinner_new();
+    gtk_box_append(GTK_BOX(bar), spinner);
     entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask JARVIS");
     gtk_widget_set_hexpand(entry, TRUE);
     g_signal_connect(entry, "activate", G_CALLBACK(submit), NULL);
     gtk_box_append(GTK_BOX(bar), entry);
-    mic = gtk_button_new_from_icon_name("audio-input-microphone-symbolic");
-    gtk_widget_set_tooltip_text(mic, "Microphone off. Click to enable.");
-    g_signal_connect(mic, "clicked", G_CALLBACK(toggle_mic), NULL);
-    gtk_box_append(GTK_BOX(bar), mic);
-    GtkWidget *speak = gtk_toggle_button_new();
-    gtk_button_set_icon_name(GTK_BUTTON(speak), "audio-volume-muted-symbolic");
-    gtk_widget_set_tooltip_text(speak, "Speak replies: off");
-    gtk_accessible_update_property(GTK_ACCESSIBLE(speak), GTK_ACCESSIBLE_PROPERTY_LABEL, "Speak replies", -1);
-    g_signal_connect(speak, "toggled", G_CALLBACK(toggle_reply_audio), NULL);
-    gtk_box_append(GTK_BOX(bar), speak);
     gtk_box_append(GTK_BOX(bar), button("■", "Interrupt", G_CALLBACK(stop)));
     gtk_box_append(GTK_BOX(bar), button("⚙", "Settings", G_CALLBACK(open_settings)));
     status = gtk_label_new("JARVIS");
@@ -357,7 +270,6 @@ static void activate(GtkApplication *app, gpointer data) {
     gtk_box_append(GTK_BOX(layout), button("Save settings", "Validate and save", G_CALLBACK(save)));
     gtk_box_append(GTK_BOX(layout), button("Quit JARVIS", "Close the capsule and settings", G_CALLBACK(quit)));
     jarvis_watch_daemon();
-    jarvis_audio_start();
     if (starting_settings) open_settings(NULL, NULL);
     else {
         gtk_window_present(GTK_WINDOW(window));

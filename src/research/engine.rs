@@ -87,7 +87,7 @@ impl Default for Research {
 }
 
 fn activity(events: &UnboundedSender<Event>, title: &str, detail: &str) {
-    let _ = events.send(Event::Activity {
+    let _ = events.send(Event::ResearchProgress {
         title: title.into(),
         detail: detail.into(),
     });
@@ -100,9 +100,10 @@ impl Research {
         model: &Model,
         input: &str,
         history: &VecDeque<(String, String)>,
-        forced: bool,
+        request: (bool, Option<&str>),
         events: &UnboundedSender<Event>,
     ) -> Outcome {
+        let (forced, needle_query) = request;
         let settings = &config.web_search;
         if !forced && (!settings.enabled || settings.mode == Mode::Off || decision::trivial(input))
         {
@@ -114,7 +115,8 @@ impl Research {
         let limits = &settings.research;
         let deadline = Instant::now() + Duration::from_secs(limits.max_total_seconds);
         let current = decision::current(input);
-        let must_search = forced || current;
+        let must_search =
+            forced || current || decision::standalone_topic(input, !history.is_empty());
         let previous = self.previous.as_ref().filter(|(at, _, _)| {
             settings.cache.enabled
                 && at.elapsed()
@@ -152,12 +154,10 @@ impl Research {
         .await
         .ok()
         .and_then(|result| result.ok());
-        if !must_search {
+        let fresh = current || plan.as_ref().is_some_and(|plan| plan.fresh);
+        if !must_search && !fresh {
             match plan.as_ref().map(|plan| &plan.action) {
-                Some(Action::Reuse)
-                    if plan.as_ref().is_some_and(|plan| !plan.fresh)
-                        && let Some((_, _, sources)) = previous =>
-                {
+                Some(Action::Reuse) if let Some((_, _, sources)) = previous => {
                     activity(
                         events,
                         "Preparing answer",
@@ -171,17 +171,26 @@ impl Research {
                 _ => {}
             }
         }
-        let fresh = current || plan.as_ref().is_some_and(|plan| plan.fresh);
         let queries = plan
             .filter(|plan| plan.action == Action::Search)
             .map(|plan| plan.queries)
+            .or_else(|| {
+                let queries = decision::clean_queries(
+                    needle_query.into_iter().map(str::to_owned).collect(),
+                    1,
+                );
+                (!queries.is_empty()).then_some(queries)
+            })
             .unwrap_or_else(|| {
                 decision::fallback(input, history.back().map(|(question, _)| question.as_str()))
             });
         activity(events, "Searching the web", "Looking for relevant sources");
-        let Ok(provider) = Searxng::new(config) else {
+        let Ok(mut provider) = Searxng::new(config) else {
             return Outcome::Failed;
         };
+        if decision::google_requested(input) {
+            provider.prefer_google();
+        }
         let sources = self
             .collect(
                 &provider,
@@ -258,13 +267,17 @@ impl Research {
             }
             while let Ok(Some(result)) = timeout_at(deadline, searches.join_next()).await {
                 match result {
-                    Ok((index, key, Ok(rows))) => {
-                        if cache.enabled && !rows.is_empty() {
+                    Ok((index, key, Ok(rows))) if !rows.is_empty() => {
+                        if cache.enabled {
                             self.searches.put(key, rows.clone());
                         }
                         batches[index] = rows;
                     }
-                    Ok((_, _, Err(error))) => eprintln!("Web search failed: {error}"),
+                    Ok((_, _, result)) => {
+                        if let Err(error) = result {
+                            eprintln!("Web search failed: {error}");
+                        }
+                    }
                     Err(error) => eprintln!("Web search task failed: {error}"),
                 }
             }
@@ -396,6 +409,20 @@ impl Research {
 }
 
 fn rank(sources: &mut [Source], question: &str, queries: &[String], fresh: bool) {
+    let preferred = queries
+        .iter()
+        .flat_map(|query| query.split_whitespace())
+        .filter_map(|term| term.strip_prefix("site:"))
+        .filter(|domain| domain.contains('.'))
+        .collect::<Vec<_>>();
+    let preferred_domain = |domain: &str| {
+        preferred.iter().position(|wanted| {
+            domain == *wanted
+                || domain
+                    .strip_suffix(wanted)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+    };
     let terms: HashSet<_> = std::iter::once(question)
         .chain(queries.iter().map(String::as_str))
         .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()))
@@ -416,6 +443,7 @@ fn rank(sources: &mut [Source], question: &str, queries: &[String], fresh: bool)
         relevance
             + row.score.clamp(0.0, 10.0) / 5.0
             + f64::from(primary_hint) * 1.5
+            + f64::from(preferred_domain(&row.domain).is_some()) * 4.0
             + row.engines.len().min(3) as f64 / 6.0
             + f64::from(source.page.is_some()) * 1.5
     };
@@ -435,6 +463,12 @@ fn rank(sources: &mut [Source], question: &str, queries: &[String], fresh: bool)
         });
         std::cmp::Reverse((quality, date))
     });
+    if preferred.len() > 1 {
+        let mut represented = HashSet::new();
+        sources.sort_by_cached_key(|source| {
+            !preferred_domain(&source.row.domain).is_some_and(|domain| represented.insert(domain))
+        });
+    }
 }
 
 pub fn prefix(text: &str, bytes: usize) -> &str {
@@ -453,9 +487,14 @@ pub fn evidence(sources: &[Source], question: &str, budget: usize) -> String {
             .as_ref()
             .map(|page| page.text.as_str())
             .unwrap_or(&row.content);
-        let excerpt = relevant_excerpt(text, question);
+        let title = source
+            .page
+            .as_ref()
+            .and_then(|page| page.title.as_deref())
+            .unwrap_or(&row.title);
+        let excerpt = relevant_excerpt(text, &format!("{question} {title}"));
         let mut record = json!({
-            "id": index + 1, "title": prefix(&row.title, 85),
+            "id": index + 1, "title": prefix(title, 85),
             "domain": prefix(&row.domain, 55), "published": row.published,
             "kind": if source.page.is_some() { "page" } else { "snippet" },
             "excerpt": ""
@@ -605,6 +644,7 @@ mod tests {
     #[test]
     fn excerpts_prefer_relevant_page_text_and_fit_encoded_budget() {
         let page = Page {
+            title: None,
             url: "https://example.com/docs".into(),
             text: "Navigation\nWelcome\nThe renderer now supports independent \"frame scheduling\" for each monitor.".into(),
         };

@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 use tokio::task::JoinHandle;
 
 pub fn memory() -> crate::Result<(u64, u64)> {
@@ -142,6 +142,108 @@ pub async fn graphics() -> crate::Result<String> {
         return Err("Live GPU and VRAM counters are unavailable. Check that the GPU driver exposes memory usage.".into());
     }
     Ok(usage.join("\n\n"))
+}
+
+pub async fn wifi_adapters() -> crate::Result<String> {
+    const NO_ADAPTER: &str = "Linux reports no Wi-Fi adapter.";
+    let radios = match fs::read_dir("/sys/class/ieee80211") {
+        Ok(radios) => radios,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(NO_ADAPTER.into()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut adapters = Vec::new();
+    for radio in radios.flatten().take(16) {
+        let radio_name = radio.file_name();
+        let device = radio.path().join("device");
+        let driver = fs::read_link(device.join("driver")).ok();
+        let driver = driver.as_deref().and_then(Path::file_name);
+        let model = wifi_model(&device)
+            .await
+            .unwrap_or_else(|| format!("Wi-Fi adapter ({})", radio_name.to_string_lossy()));
+        let mut interfaces = fs::read_dir("/sys/class/net")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|interface| {
+                fs::read_link(interface.path().join("phy80211"))
+                    .is_ok_and(|phy| phy.file_name() == Some(&radio_name))
+            })
+            .map(|interface| interface.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        interfaces.sort_unstable();
+        let mut lines = vec![model];
+        if !interfaces.is_empty() {
+            lines.push(format!("Interface: {}", interfaces.join(", ")));
+        }
+        if let Some(driver) = driver {
+            lines.push(format!("Driver: {}", driver.to_string_lossy()));
+        }
+        adapters.push(lines.join("\n"));
+    }
+    adapters.sort_unstable();
+    Ok(if adapters.is_empty() {
+        NO_ADAPTER.into()
+    } else {
+        adapters.join("\n\n")
+    })
+}
+
+async fn wifi_model(device: &Path) -> Option<String> {
+    let device = fs::canonicalize(device).ok()?;
+    let bus = fs::read_link(device.join("subsystem")).ok()?;
+    let read_field = |device: &Path, field: &str| {
+        fs::read_to_string(device.join(field))
+            .ok()
+            .and_then(|value| {
+                value
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+    };
+    match bus.file_name()?.to_str()? {
+        "pci" => {
+            let slot = device.file_name()?.to_str()?;
+            let model = tokio::time::timeout(
+                Duration::from_secs(1),
+                crate::tools::command("/usr/bin/lspci", &["-Dnn", "-s", slot]),
+            )
+            .await
+            .ok()
+            .and_then(std::result::Result::ok);
+            if let Some((_, model)) = model
+                .as_deref()
+                .and_then(|line| line.lines().next())
+                .and_then(|line| line.split_once(": "))
+            {
+                return Some(model.to_owned());
+            }
+            let vendor = read_field(&device, "vendor")?;
+            let product = read_field(&device, "device")?;
+            Some(format!(
+                "PCI Wi-Fi adapter [{}:{}]",
+                vendor.trim_start_matches("0x"),
+                product.trim_start_matches("0x")
+            ))
+        }
+        "usb" => {
+            let device = if device.join("bInterfaceNumber").exists() {
+                device.parent()?
+            } else {
+                &device
+            };
+            read_field(device, "product").or_else(|| {
+                Some(format!(
+                    "USB Wi-Fi adapter [{}:{}]",
+                    read_field(device, "idVendor")?,
+                    read_field(device, "idProduct")?,
+                ))
+            })
+        }
+        _ => None,
+    }
 }
 
 pub struct Diagnostics(Option<JoinHandle<()>>);

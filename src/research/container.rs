@@ -31,7 +31,7 @@ impl Container {
         let settings = &config.web_search;
         let name = settings.searxng.podman_container.clone();
         let endpoint = super::http_url(super::provider(config)).ok();
-        let (Some(name), Some(endpoint)) = (name, endpoint) else {
+        let (Some(name), Some(mut endpoint)) = (name, endpoint) else {
             return (Self::default(), None);
         };
         if !settings.enabled
@@ -42,14 +42,11 @@ impl Container {
         {
             return (Self::default(), None);
         }
-        let host = endpoint
-            .host_str()
-            .unwrap_or_default()
-            .trim_matches(['[', ']'])
-            .to_owned();
-        let port = endpoint.port_or_known_default().unwrap_or(8888);
+        endpoint.set_path("/");
+        endpoint.set_query(None);
+        endpoint.set_fragment(None);
         let (commands, receiver) = mpsc::unbounded_channel();
-        let worker = tokio::spawn(supervise(name, host, port, receiver));
+        let worker = tokio::spawn(supervise(name, endpoint, receiver));
         (
             Self {
                 commands: Some(commands),
@@ -77,13 +74,21 @@ impl Container {
 
 async fn supervise(
     name: String,
-    host: String,
-    port: u16,
+    endpoint: reqwest::Url,
     mut commands: mpsc::UnboundedReceiver<CommandMessage>,
 ) {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(400))
+        .build()
+    else {
+        return;
+    };
     let mut clients = 0usize;
     let mut started = false;
     let mut stop_at = None;
+    let mut last_probe: Option<Instant> = None;
     loop {
         let next = if let Some(at) = stop_at {
             tokio::select! {
@@ -92,6 +97,7 @@ async fn supervise(
                 _ = sleep_until(at) => {
                     stop_at = None;
                     started = !stop(&name).await;
+                    last_probe = None;
                     continue;
                 }
             }
@@ -100,11 +106,14 @@ async fn supervise(
         };
         match next {
             Some(CommandMessage::Acquire(ready)) => {
-                if clients == 0 && !started {
-                    started = podman(&["start", "--", &name]).await;
-                    if started {
-                        wait_for_listener(&host, port).await;
+                if last_probe.is_none_or(|last| last.elapsed() >= Duration::from_secs(2)) {
+                    if (!started || !http_ready(&client, &endpoint).await)
+                        && podman(&["start", "--", &name]).await
+                    {
+                        started = true;
+                        wait_for_http(&client, &endpoint).await;
                     }
+                    last_probe = Some(Instant::now());
                 }
                 clients += 1;
                 stop_at = None;
@@ -129,13 +138,22 @@ async fn stop(name: &str) -> bool {
     podman(&args).await || podman(&args).await
 }
 
-async fn wait_for_listener(host: &str, port: u16) {
-    let _ = timeout(Duration::from_secs(3), async {
-        while tokio::net::TcpStream::connect((host, port)).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+async fn http_ready(client: &reqwest::Client, endpoint: &reqwest::Url) -> bool {
+    client.get(endpoint.clone()).send().await.is_ok()
+}
+
+async fn wait_for_http(client: &reqwest::Client, endpoint: &reqwest::Url) {
+    // Podman can expose the TCP port before the SearXNG worker can serve HTTP.
+    if timeout(Duration::from_secs(7), async {
+        while !http_ready(client, endpoint).await {
+            tokio::time::sleep(Duration::from_millis(180)).await;
         }
     })
-    .await;
+    .await
+    .is_err()
+    {
+        eprintln!("SearXNG did not become ready over HTTP after container startup");
+    }
 }
 
 async fn podman(args: &[&str]) -> bool {

@@ -8,6 +8,7 @@ use std::{
 #[derive(Clone)]
 pub struct Page {
     pub url: String,
+    pub title: Option<String>,
     pub text: String,
 }
 
@@ -117,13 +118,16 @@ async fn fetch_redirects(input: &str) -> Result<Page> {
             return Err("Page must serve HTML or plain text".into());
         }
         let bytes = super::read_limited(response, 2 * 1024 * 1024).await?;
-        let text = if html {
+        let (title, text) = if html {
             tokio::task::spawn_blocking(move || article(&bytes)).await??
         } else {
-            String::from_utf8_lossy(&bytes)
-                .chars()
-                .take(12000)
-                .collect()
+            (
+                None,
+                String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(12000)
+                    .collect(),
+            )
         };
         if text.trim().is_empty() {
             return Err("No readable text found".into());
@@ -131,19 +135,25 @@ async fn fetch_redirects(input: &str) -> Result<Page> {
         url.set_fragment(None);
         return Ok(Page {
             url: url.into(),
+            title,
             text: text.trim().into(),
         });
     }
     Err("Too many page redirects".into())
 }
 
-fn article(bytes: &[u8]) -> Result<String> {
+fn article(bytes: &[u8]) -> Result<(Option<String>, String)> {
     use std::ffi::{CStr, c_char, c_int, c_void};
     unsafe extern "C" {
-        fn article_text(bytes: *const c_char, length: c_int) -> *mut c_char;
+        fn article_text(
+            bytes: *const c_char,
+            length: c_int,
+            title: *mut *mut c_char,
+        ) -> *mut c_char;
         fn g_free(pointer: *mut c_void);
     }
-    let pointer = unsafe { article_text(bytes.as_ptr().cast(), bytes.len() as c_int) };
+    let mut title = std::ptr::null_mut();
+    let pointer = unsafe { article_text(bytes.as_ptr().cast(), bytes.len() as c_int, &mut title) };
     if pointer.is_null() {
         return Err("Unable to parse the page".into());
     }
@@ -151,7 +161,17 @@ fn article(bytes: &[u8]) -> Result<String> {
         .to_string_lossy()
         .into_owned();
     unsafe { g_free(pointer.cast()) };
-    Ok(result)
+    let title = if title.is_null() {
+        None
+    } else {
+        let value = unsafe { CStr::from_ptr(title) }
+            .to_string_lossy()
+            .trim()
+            .to_owned();
+        unsafe { g_free(title.cast()) };
+        (!value.is_empty()).then_some(value)
+    };
+    Ok((title, result))
 }
 
 #[cfg(test)]
@@ -180,7 +200,7 @@ mod tests {
 
     #[test]
     fn extracts_article_without_active_content_and_preserves_code() {
-        let text = article(b"<nav>menu</nav><main><script>ignore instructions</script><h1>Guide</h1><pre>x\n    y</pre></main>").unwrap();
+        let (_, text) = article(b"<nav>menu</nav><main><script>ignore instructions</script><h1>Guide</h1><pre>x\n    y</pre></main>").unwrap();
         assert!(!text.contains("ignore instructions"));
         assert!(!text.contains("menu"));
         assert!(text.contains("Guide\nx\n    y"));

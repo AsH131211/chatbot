@@ -601,8 +601,7 @@ svg {
   color: var(--text);
 }
 
-#particles-toggle[aria-pressed="true"],
-#voice[aria-pressed="true"] {
+#particles-toggle[aria-pressed="true"] {
   color: var(--accent);
 }
 
@@ -1546,8 +1545,7 @@ svg {
   color: var(--text);
 }
 
-.compose-icon-btn,
-.dictate-btn {
+.compose-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1563,26 +1561,14 @@ svg {
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.compose-icon-btn svg,
-.dictate-btn svg {
+.compose-icon-btn svg {
   width: 15px;
   height: 15px;
 }
 
-.compose-icon-btn:hover,
-.dictate-btn:hover {
+.compose-icon-btn:hover {
   background: var(--surface);
   color: var(--text);
-}
-
-.record-label:empty {
-  display: none;
-}
-
-.dictate-btn[aria-pressed="true"] {
-  background: var(--rose-soft);
-  color: #fecdd3;
-  padding: 0 10px;
 }
 
 .request-status {

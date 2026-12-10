@@ -19,6 +19,7 @@ pub enum Event {
     Card(String),
     Sources(Vec<SourceLink>),
     Activity { title: String, detail: String },
+    ResearchProgress { title: String, detail: String },
     Confirmation { id: u64, description: String },
     Error(String),
     Done,

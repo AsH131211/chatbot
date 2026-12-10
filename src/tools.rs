@@ -197,6 +197,44 @@ pub enum Power {
 }
 
 impl Action {
+    pub fn terminal(command: String) -> Self {
+        Self::Execute {
+            program: "/usr/bin/bash".into(),
+            args: vec!["--noprofile".into(), "--norc".into(), "-c".into(), command],
+        }
+    }
+
+    pub fn terminal_preview(&self) -> Option<String> {
+        let Self::Execute { program, args } = self else {
+            return None;
+        };
+        if let [profile, rc, flag, command] = args.as_slice()
+            && program == "/usr/bin/bash"
+            && profile == "--noprofile"
+            && rc == "--norc"
+            && flag == "-c"
+        {
+            return Some(command.clone());
+        }
+        Some(
+            std::iter::once(program)
+                .chain(args)
+                .map(|arg| {
+                    if !arg.is_empty()
+                        && arg
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte))
+                    {
+                        arg.clone()
+                    } else {
+                        format!("'{}'", arg.replace('\'', "'\\''"))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
     pub fn requires_confirmation(&self) -> bool {
         !matches!(
             self,
@@ -426,21 +464,17 @@ impl Action {
             Self::Find { directory, pattern } => {
                 let directory = crate::files::Workspace::configured(config)?
                     .directory(std::path::Path::new(&directory))?;
-                let result = crate::terminal::run(
-                    &directory,
-                    "fd",
-                    &[
-                        "--glob",
-                        "--max-results",
-                        "60",
-                        "--color",
-                        "never",
-                        "--",
-                        &pattern,
-                        ".",
-                    ],
-                )
-                .await?;
+                let pattern = if pattern.contains('/') && !pattern.starts_with('/') {
+                    format!("/workspace/{}", pattern.trim_start_matches("./"))
+                } else {
+                    pattern
+                };
+                let mut arguments = vec!["--glob", "--max-results", "60", "--color", "never"];
+                if pattern.contains('/') {
+                    arguments.push("--full-path");
+                }
+                arguments.extend(["--", &pattern, "."]);
+                let result = crate::terminal::run(&directory, "fd", &arguments).await?;
                 if result.is_empty() {
                     Ok("No matching files.".into())
                 } else {

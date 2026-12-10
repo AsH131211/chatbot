@@ -1,16 +1,10 @@
 # Rust build output
 /target/
 
-# Downloaded model weights and voice runtime
+# Downloaded model weights
 *.gguf
 *.onnx
 *.onnx.json
-/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/
-/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2
-/voice/models/
-/voice/.runtime/
-/voice/ten/ten_packages/system/
-/voice/ten/ten_packages/addon_loader/
 
 # Python tooling
 __pycache__/
@@ -34,3 +28,8 @@ __pycache__/
 *.swp
 *~
 .DS_Store
+
+# Private local state for a custom JARVIS_CONFIG
+*.memory.sqlite
+*.memory.sqlite-wal
+*.memory.sqlite-shm

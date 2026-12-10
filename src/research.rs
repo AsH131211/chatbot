@@ -9,7 +9,9 @@ mod engine;
 mod provider;
 pub mod settings;
 
-pub use decision::{current as needs_current_information, utc_date};
+pub use decision::{
+    SEARCH_MARKER, current as needs_current_information, may_verify, uncertain_answer, utc_date,
+};
 pub use engine::{CitationStream, Outcome, Research, citations, evidence, prefix};
 pub use provider::endpoint as provider;
 use provider::{SearchProvider, Searxng};

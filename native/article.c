@@ -51,12 +51,26 @@ static void extract(xmlNode *node, GString *output, gboolean pre) {
     }
 }
 
-char *article_text(const char *bytes, int length) {
+char *article_text(const char *bytes, int length, char **title) {
+    *title = NULL;
     htmlDocPtr document = htmlReadMemory(bytes, length, NULL, NULL,
         HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING);
     if (!document) return NULL;
     GString *output = g_string_sized_new(1024);
     xmlNode *root = xmlDocGetRootElement(document);
+    for (xmlNode *head = root ? root->children : NULL; head; head = head->next) {
+        if (head->type != XML_ELEMENT_NODE || !tagged(head, "head")) continue;
+        for (xmlNode *node = head->children; node; node = node->next) {
+            if (node->type != XML_ELEMENT_NODE || !tagged(node, "title")) continue;
+            xmlChar *name = xmlNodeGetContent(node);
+            if (name) {
+                *title = g_strndup((const char *)name, 512);
+                xmlFree(name);
+            }
+            break;
+        }
+        break;
+    }
     xmlNode *article = article_root(root);
     extract(article ? article->children : root, output, FALSE);
     xmlFreeDoc(document);

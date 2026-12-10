@@ -9,17 +9,41 @@ pub enum AgentResponse {
     Call { name: String, arguments: Value },
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KvType {
+    F16,
+    Q8_0,
+    Q4_0,
+}
+
+impl KvType {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::Q8_0 => "q8_0",
+            Self::Q4_0 => "q4_0",
+        }
+    }
+}
+
 pub struct Model {
     child: Option<Child>,
     port: u16,
     key: String,
     client: Client,
+    token_probe_unavailable: std::sync::atomic::AtomicBool,
+    server_window: tokio::sync::OnceCell<Option<usize>>,
+    kv_type: Option<KvType>,
 }
 
 impl Model {
     pub fn new() -> Result<Self> {
         Ok(Self {
             child: None,
+            token_probe_unavailable: Default::default(),
+            server_window: Default::default(),
+            kv_type: None,
             port: 0,
             key: String::new(),
             client: Client::builder()
@@ -58,6 +82,9 @@ impl Model {
         self.key = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
         drop(listener);
         let mut server = Command::new("llama-server");
+        if let Some(kv) = self.kv_type {
+            server.args(["--cache-type-k", kv.flag(), "--cache-type-v", kv.flag()]);
+        }
         if let Some(projector) = projector {
             if !projector.is_file() {
                 return Err("Vision projector file unavailable".into());
@@ -128,13 +155,6 @@ impl Model {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
-    pub async fn select_tool(&self, task: &str, tools: Vec<Value>) -> Result<AgentResponse> {
-        self.select_tool_with(&[
-            json!({"role":"system","content":"You are JARVIS, a local assistant with tools. Use an available tool when the user explicitly asks to inspect live state, work with a file, research the web, call a connected tool, or run a command. Select at most one tool. Answer conversational questions directly. Every tool is executed by JARVIS after policy checks. Never invent tool outputs."}),
-            json!({"role":"user","content":task}),
-        ], tools, 350).await
-    }
-
     pub async fn select_tool_with(
         &self,
         messages: &[Value],
@@ -185,6 +205,80 @@ impl Model {
             .filter(|text| !text.trim().is_empty())
             .ok_or("The model returned no Agent answer")?;
         Ok(AgentResponse::Answer(text.into()))
+    }
+
+    pub async fn context_window(&self, configured: u32) -> usize {
+        let reported = self
+            .server_window
+            .get_or_init(|| async {
+                let request = self
+                    .client
+                    .get(self.url("/props"))
+                    .timeout(Duration::from_millis(160));
+                let request = if self.key.is_empty() {
+                    request
+                } else {
+                    request.bearer_auth(&self.key)
+                };
+                let response: Value = request
+                    .send()
+                    .await
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()?;
+                let context = response
+                    .pointer("/default_generation_settings/n_ctx")?
+                    .as_u64()?;
+                usize::try_from(context).ok().filter(|context| *context > 0)
+            })
+            .await;
+        reported
+            .unwrap_or(configured as usize)
+            .min(configured as usize)
+    }
+
+    pub async fn prompt_tokens(&self, messages: &[Value]) -> Option<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.token_probe_unavailable.load(Relaxed) {
+            return None;
+        }
+        let post = |path: &str| {
+            let request = self
+                .client
+                .post(self.url(path))
+                .timeout(Duration::from_millis(160));
+            if self.key.is_empty() {
+                request
+            } else {
+                request.bearer_auth(&self.key)
+            }
+        };
+        let template = post("/apply-template")
+            .json(&json!({"messages":messages,
+            "chat_template_kwargs":{"enable_thinking":false}}))
+            .send()
+            .await
+            .ok()?;
+        if !template.status().is_success() {
+            self.token_probe_unavailable.store(true, Relaxed);
+            return None;
+        }
+        let template: Value = template.json().await.ok()?;
+        let content = template["prompt"].as_str()?;
+        let response = post("/tokenize")
+            .json(&json!({"content":content,"add_special":true}))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            self.token_probe_unavailable.store(true, Relaxed);
+            return None;
+        }
+        let response: Value = response.json().await.ok()?;
+        Some(response["tokens"].as_array()?.len())
     }
 
     fn chat_request(&self) -> reqwest::RequestBuilder {
@@ -272,6 +366,7 @@ impl Inference {
             self.main.key = std::env::var("JARVIS_MAIN_API_KEY").unwrap_or_default();
             return Ok(());
         }
+        self.main.kv_type = config.kv_cache_type;
         self.main
             .start(
                 &config.main_model,

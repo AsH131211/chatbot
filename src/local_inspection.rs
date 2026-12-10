@@ -14,6 +14,7 @@ enum Operation {
     Cpu,
     Processes,
     Uptime,
+    WifiAdapter,
     Skip,
 }
 
@@ -104,6 +105,9 @@ fn list_request(input: &str, lower: &str) -> Option<(Operation, Option<String>, 
 }
 
 fn system_request(input: &str) -> Option<Operation> {
+    if wifi_adapter_request(input) {
+        return Some(Operation::WifiAdapter);
+    }
     let input = [
         "show me ", "show ", "check ", "display ", "what is ", "what's ",
     ]
@@ -143,6 +147,45 @@ fn system_request(input: &str) -> Option<Operation> {
         "uptime" | "system uptime" | "how long has my computer been running" => Operation::Uptime,
         _ => return None,
     })
+}
+
+fn wifi_adapter_request(input: &str) -> bool {
+    let input = input.replace("wi-fi", "wifi");
+    let subject = [
+        "which is ",
+        "what is ",
+        "what's ",
+        "which ",
+        "what ",
+        "show me ",
+        "show ",
+        "identify ",
+    ]
+    .iter()
+    .find_map(|prefix| input.strip_prefix(prefix))
+    .unwrap_or(&input);
+    let subject = subject
+        .strip_prefix("my ")
+        .or_else(|| subject.strip_prefix("the "))
+        .unwrap_or(subject);
+    let subject = [
+        " in my system",
+        " on this computer",
+        " do i have",
+        " am i using",
+    ]
+    .iter()
+    .find_map(|suffix| subject.strip_suffix(suffix))
+    .unwrap_or(subject);
+    matches!(
+        subject,
+        "wifi adapter"
+            | "wifi card"
+            | "wifi chipset"
+            | "wireless adapter"
+            | "wireless card"
+            | "wireless network adapter"
+    )
 }
 
 pub fn candidate(input: &str) -> bool {
@@ -232,8 +275,12 @@ impl Inspection {
         })
     }
 
+    fn is_listing(&self) -> bool {
+        matches!(self.operation, Operation::List)
+    }
+
     pub fn listing_target(&self, previous: Option<&str>) -> Option<String> {
-        matches!(self.operation, Operation::List).then(|| self.target(previous).to_owned())
+        self.is_listing().then(|| self.target(previous).to_owned())
     }
 
     fn target<'a>(&'a self, previous: Option<&'a str>) -> &'a str {
@@ -254,6 +301,7 @@ impl Inspection {
             Operation::Cpu => return crate::diagnostics::cpu_usage().await,
             Operation::Processes => return crate::tools::processes().await,
             Operation::Uptime => return crate::tools::command("/usr/bin/uptime", &["-p"]).await,
+            Operation::WifiAdapter => return crate::diagnostics::wifi_adapters().await,
             Operation::Skip => return Err("No local inspection requested".into()),
             _ => {}
         }
@@ -270,6 +318,8 @@ impl Inspection {
             .or_else(|| path.strip_prefix("home/"))
         {
             (Workspace::home()?, Path::new(relative))
+        } else if path == ".config" || path.starts_with(".config/") {
+            (Workspace::home()?, Path::new(path))
         } else if Path::new(path).is_absolute()
             && let Ok(home) = Workspace::home()
             && Path::new(path).starts_with(home.path())
@@ -329,6 +379,11 @@ fn home_alias(path: &str) -> bool {
     )
 }
 
+pub fn from_args(args: serde_json::Value, input: &str) -> Option<Inspection> {
+    let inspection: Inspection = serde_json::from_value(args).ok()?;
+    inspection.valid_for(input).then_some(inspection)
+}
+
 pub async fn plan(model: &Model, input: &str) -> Option<Inspection> {
     let schema = json!({"type":"object","properties":{
         "operation":{"enum":["list","space","working_directory","graphics","memory","cpu","processes","uptime","skip"]},
@@ -345,8 +400,7 @@ pub async fn plan(model: &Model, input: &str) -> Option<Inspection> {
     .await
     .ok()?
     .ok()?;
-    let inspection: Inspection = serde_json::from_str(&answer).ok()?;
-    inspection.valid_for(input).then_some(inspection)
+    from_args(serde_json::from_str(&answer).ok()?, input)
 }
 
 #[cfg(test)]
@@ -374,6 +428,11 @@ mod tests {
             ("how much disk space do i have", Operation::Space),
             ("show system uptime", Operation::Uptime),
             ("show top processes", Operation::Processes),
+            (
+                "which is my wifi adapter in my system?",
+                Operation::WifiAdapter,
+            ),
+            ("What Wi-Fi chipset do I have?", Operation::WifiAdapter),
         ] {
             assert_eq!(
                 std::mem::discriminant(&direct(request).unwrap().operation),
@@ -389,6 +448,8 @@ mod tests {
         assert!(direct(r#"list my files in "~/Folder with spaces""#).is_some());
         assert!(direct("list my files in ~/ && rm -rf /").is_none());
         assert!(direct("ls --help").is_none());
+        assert!(direct("which Wi-Fi adapter should I buy?").is_none());
+        assert!(direct("disable my wifi adapter").is_none());
         let plan = Inspection {
             operation: Operation::List,
             path: Some("Downloads".into()),

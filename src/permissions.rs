@@ -14,7 +14,9 @@ impl Permissions {
         let mut entropy = [0; 8];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut entropy)?;
         let id = u64::from_ne_bytes(entropy) & ((1 << 52) - 1);
-        let description = format!("{action:#?}");
+        let description = action
+            .terminal_preview()
+            .unwrap_or_else(|| format!("{action:#?}"));
         self.pending = Some((id, Instant::now(), action));
         Ok((id, description))
     }

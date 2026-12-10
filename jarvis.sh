@@ -4,7 +4,6 @@ set -euo pipefail
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 binary=${JARVIS_BIN:-"$project/target/release/jarvis"}
 mode=${1:-gui}
-export JARVIS_VOICE_HOME=${JARVIS_VOICE_HOME:-"$project/voice"}
 export JARVIS_WORKSPACE_ROOT=${JARVIS_WORKSPACE_ROOT:-"$project"}
 
 if [[ "$mode" == "--help" || "$mode" == "-h" ]]; then

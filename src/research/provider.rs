@@ -1,7 +1,7 @@
 use crate::{Result, config::Config};
 use reqwest::Url;
 use serde::Deserialize;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, error::Error, io::ErrorKind, time::Duration};
 
 #[derive(Clone, Debug)]
 pub struct SearchResult {
@@ -71,13 +71,7 @@ impl Searxng {
                 .build()?,
         })
     }
-}
-
-impl SearchProvider for Searxng {
-    async fn results(&self, query: &str) -> Result<Vec<SearchResult>> {
-        if query.trim().is_empty() || query.chars().count() > 500 {
-            return Err("Search needs a query of 1 to 500 characters".into());
-        }
+    fn query_url(&self, query: &str) -> Url {
         let settings = &self.settings;
         let mut url = self.url.clone();
         let language = settings
@@ -94,18 +88,45 @@ impl SearchProvider for Searxng {
             .append_pair("q", query)
             .append_pair("format", "json")
             .append_pair("language", &language)
-            .append_pair("safesearch", &settings.safe_search.to_string())
-            .append_pair("categories", &settings.categories.join(","));
-        if !settings.engines.is_empty() {
+            .append_pair("safesearch", &settings.safe_search.to_string());
+        if settings.engines.is_empty() {
+            url.query_pairs_mut()
+                .append_pair("categories", &settings.categories.join(","));
+        } else {
             url.query_pairs_mut()
                 .append_pair("engines", &settings.engines.join(","));
         }
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?;
+        url
+    }
+}
+
+impl Searxng {
+    pub(super) fn prefer_google(&mut self) {
+        let previous = std::mem::replace(&mut self.settings.engines, vec!["google".into()]);
+        if !previous.is_empty() && previous != self.settings.engines {
+            self.settings.fallback_engines = previous;
+        }
+    }
+
+    async fn search(&self, query: &str) -> Result<Vec<SearchResult>> {
+        let url = self.query_url(query);
+        let mut result = self.client.get(url.clone()).send().await;
+        for delay in [150, 400, 800] {
+            if !result.as_ref().is_err_and(retryable) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            result = self.client.get(url.clone()).send().await;
+        }
+        let response = result.map_err(|error| -> Box<dyn Error + Send + Sync> {
+            if retryable(&error) {
+                "SearXNG closed the connection or was unreachable at the configured address".into()
+            } else if error.is_timeout() {
+                "SearXNG did not respond before the search timeout".into()
+            } else {
+                format!("SearXNG HTTP request failed: {:?}", error.without_url()).into()
+            }
+        })?;
         match response.status().as_u16() {
             403 => {
                 return Err(
@@ -120,9 +141,62 @@ impl SearchProvider for Searxng {
         }
         normalize(
             &super::read_limited(response, 1024 * 1024).await?,
-            settings.max_results,
+            self.settings.max_results,
         )
     }
+}
+
+impl SearchProvider for Searxng {
+    async fn results(&self, query: &str) -> Result<Vec<SearchResult>> {
+        if query.trim().is_empty() || query.chars().count() > 500 {
+            return Err("Search needs a query of 1 to 500 characters".into());
+        }
+        let primary = self.search(query).await;
+        if primary.as_ref().is_ok_and(|rows| !rows.is_empty())
+            || self.settings.fallback_engines.is_empty()
+            || self.settings.fallback_engines == self.settings.engines
+        {
+            return primary;
+        }
+        let mut fallback = self.clone();
+        fallback
+            .settings
+            .engines
+            .clone_from(&self.settings.fallback_engines);
+        match fallback.search(query).await {
+            Ok(rows) if !rows.is_empty() => Ok(rows),
+            Ok(_) => primary,
+            Err(error) => {
+                eprintln!("SearXNG fallback: {error}");
+                primary
+            }
+        }
+    }
+}
+
+fn retryable(error: &reqwest::Error) -> bool {
+    if error.is_timeout() {
+        return false;
+    }
+    if error.is_connect() {
+        return true;
+    }
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+            )
+        }) {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 fn compact(text: &str, max: usize) -> String {
@@ -210,6 +284,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn explicit_engines_do_not_include_category_defaults() -> Result<()> {
+        let mut config = Config::default();
+        let default = Searxng::new(&config)?.query_url("test");
+        assert!(
+            default
+                .query_pairs()
+                .any(|(key, value)| key == "categories" && value == "general")
+        );
+        config.web_search.searxng.engines = vec!["brave".into(), "bing".into()];
+        let selected = Searxng::new(&config)?.query_url("test");
+        assert!(!selected.query_pairs().any(|(key, _)| key == "categories"));
+        assert!(
+            selected
+                .query_pairs()
+                .any(|(key, value)| key == "engines" && value == "brave,bing")
+        );
+        Ok(())
     }
 
     #[tokio::test]

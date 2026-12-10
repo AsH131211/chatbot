@@ -38,15 +38,7 @@ const access = safeGet(sessionStorage, "jarvis-access", "");
 
 let request = null;
 let workspaceMode = "chat";
-let speak = false;
-let audioGeneration = 0;
-let audioPlayer = null;
-let speechRequest = null;
-let speechQueue = Promise.resolve();
 let stickToBottom = true;
-let recorder = null;
-let recordTimer = null;
-let recordTick = null;
 let pulseBoost = 0;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -76,10 +68,6 @@ const ICONS = {
   copy: () => svgIcon([
     { tag: "rect", x: 9, y: 9, width: 13, height: 13, rx: 2 },
     { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" }
-  ]),
-  speak: () => svgIcon([
-    { tag: "polygon", points: "11 5 6 9 2 9 2 15 6 15 11 19 11 5" },
-    { d: "M15.54 8.46a5 5 0 0 1 0 7.07" }
   ]),
   chevron: () => svgIcon([{ d: "M6 9l6 6 6-6" }]),
   shield: () => svgIcon([{ d: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" }]),
@@ -476,6 +464,7 @@ function updateFiles() {
     }
   }
   updateAttachmentWarning();
+  syncSendButton();
 }
 
 async function refreshFiles() {
@@ -800,7 +789,7 @@ function addUserMessage(text, attachedIds = []) {
     if (attachRow.childElementCount) item.append(attachRow);
   }
 
-  item.append(element("div", "body", text));
+  if (text) item.append(element("div", "body", text));
   messages.append(item);
   scrollBottom(true);
   return item;
@@ -935,7 +924,7 @@ function confirmAction(turn, data) {
     if (request) return;
     yes.disabled = no.disabled = true;
     status.textContent = label;
-    await requestReply(path, body, createAssistantTurn("Agent"), false);
+    await requestReply(path, body, createAssistantTurn("Agent"));
   }
 
   yes.addEventListener("click", () => decide("/api/confirm", { id: data.id }, "Approved"));
@@ -956,15 +945,7 @@ function appendAssistantFooter(turn) {
   copy.append(ICONS.copy(), element("span", "", "Copy"));
   copy.addEventListener("click", () => copyText(content, copy));
 
-  const speakBtn = element("button", "msg-action-btn");
-  speakBtn.type = "button";
-  speakBtn.append(ICONS.speak(), element("span", "", "Speak"));
-  speakBtn.addEventListener("click", () => {
-    stopSpeech();
-    queueSpeech(content.slice(0, 360), true);
-  });
-
-  actions.append(copy, speakBtn);
+  actions.append(copy);
   turn.shell.append(actions);
 }
 
@@ -975,57 +956,6 @@ function scheduleMarkdownRender(turn) {
     turn.rafPending = false;
     renderMarkdown(turn.body, turn.rawText, turn.sources, turn.item);
     scrollBottom();
-  });
-}
-
-/* ---------------- Speech ---------------- */
-
-function stopSpeech() {
-  audioGeneration++;
-  speechRequest?.abort();
-  if (audioPlayer) {
-    audioPlayer.pause();
-    audioPlayer.dispatchEvent(new Event("ended"));
-  }
-  speechQueue = Promise.resolve();
-  if (!request) get("stop").hidden = true;
-}
-
-function queueSpeech(text, force = false) {
-  text = text.replace(/(?:https?:\/\/\S+|\[\d+\]|[*#`])/g, "").trim();
-  if ((!speak && !force) || !text) return;
-  const generation = audioGeneration;
-  speechQueue = speechQueue.then(async () => {
-    if ((!speak && !force) || generation !== audioGeneration) return;
-    const current = new AbortController();
-    speechRequest = current;
-    get("stop").hidden = false;
-    try {
-      const response = await api("/api/speech", post({ text: text.slice(0, 360) }, current.signal));
-      const blob = await response.blob();
-      if (generation !== audioGeneration) return;
-      const url = URL.createObjectURL(blob);
-      const player = new Audio(url);
-      audioPlayer = player;
-      try {
-        const ended = new Promise((resolve) => {
-          player.addEventListener("ended", resolve, { once: true });
-          player.addEventListener("error", resolve, { once: true });
-        });
-        await player.play();
-        await ended;
-      } finally {
-        if (audioPlayer === player) audioPlayer = null;
-        URL.revokeObjectURL(url);
-      }
-    } catch (error) {
-      if (error.name !== "AbortError" && generation === audioGeneration) {
-        get("request-status").textContent = "Speech · " + error.message;
-      }
-    } finally {
-      if (speechRequest === current) speechRequest = null;
-      if (!request && !audioPlayer && !speechRequest) get("stop").hidden = true;
-    }
   });
 }
 
@@ -1056,19 +986,18 @@ function showError(turn, message) {
 }
 
 function syncSendButton() {
-  get("send").disabled = Boolean(request) || !promptBox.value.trim();
+  const hasAttachments = workspaceMode === "chat" && selected.size > 0;
+  get("send").disabled = Boolean(request) || (!promptBox.value.trim() && !hasAttachments);
 }
 
-async function requestReply(path, data, turn, allowCardSpeech) {
+async function requestReply(path, data, turn) {
   if (request) return;
   const controller = new AbortController();
   request = controller;
-  stopSpeech();
   syncSendButton();
   get("stop").hidden = false;
   get("request-status").textContent = "Thinking…";
 
-  let buffered = "";
   let complete = false;
   let failed = false;
   let hasConfirmation = false;
@@ -1089,23 +1018,12 @@ async function requestReply(path, data, turn, allowCardSpeech) {
           turn.statusBadge.textContent = "";
           turn.rawText += event.data;
           scheduleMarkdownRender(turn);
-          if (speak) {
-            buffered += event.data;
-            const split = buffered.match(/^(.{12,220}?[.!?](?:\s|$)|.{95,180}\s)/s);
-            if (split) {
-              queueSpeech(split[0]);
-              buffered = buffered.slice(split[0].length);
-            }
-          } else {
-            buffered = "";
-          }
           break;
         }
         case "card": {
           turn.cardText = event.data;
           turn.body.replaceChildren();
           turn.body.append(element("div", "card-output", event.data));
-          if (allowCardSpeech && event.data.length <= 240) queueSpeech(event.data);
           break;
         }
         case "sources": {
@@ -1135,7 +1053,6 @@ async function requestReply(path, data, turn, allowCardSpeech) {
       if (turn.rawText) {
         renderMarkdown(turn.body, turn.rawText, turn.sources, turn.item);
       }
-      queueSpeech(buffered);
     }
     get("request-status").textContent = "";
   } catch (error) {
@@ -1153,7 +1070,7 @@ async function requestReply(path, data, turn, allowCardSpeech) {
     finalizeActivity(turn, !failed && !hasConfirmation && Boolean(turn.rawText || turn.cardText));
     appendAssistantFooter(turn);
     syncSendButton();
-    get("stop").hidden = !audioPlayer && !speechRequest;
+    get("stop").hidden = true;
     scrollBottom();
   }
 }
@@ -1165,7 +1082,12 @@ const SLASH_COMMANDS = [
   { cmd: "/agent ", desc: "Execute a task using enabled tools", submit: false },
   { cmd: "/read ", desc: "Read a file inside the workspace", submit: false },
   { cmd: "/terminal ", desc: "Run a read-only sandbox command", submit: false },
-  { cmd: "/forget", desc: "Clear memory and reset conversation", submit: true }
+  { cmd: "/memory list", desc: "Show saved facts and IDs", submit: true },
+  { cmd: "/memory search ", desc: "Search conversation memory", submit: false },
+  { cmd: "/memory update ", desc: "Replace a saved fact by ID", submit: false },
+  { cmd: "/memory delete ", desc: "Delete a saved fact by ID", submit: false },
+  { cmd: "/memory clear", desc: "Clear all stored conversations and facts", submit: true },
+  { cmd: "/forget", desc: "Start a new conversation", submit: true }
 ];
 
 let slashIndex = 0;
@@ -1258,11 +1180,12 @@ get("compose").addEventListener("submit", (event) => {
   event.preventDefault();
   get("slash-menu").hidden = true;
   const message = promptBox.value.trim();
-  if (!message || request) return;
+  if (request || (!message && !selected.size)) return;
   if ((message.startsWith("/") || workspaceMode !== "chat") && selected.size) {
     get("request-status").textContent = "Use Chat for selected files, or detach them to run tools.";
     return;
   }
+  if (message === "/memory clear" && !window.confirm("Clear all stored conversations and facts?")) return;
   const attachedIds = Array.from(selected);
   addUserMessage(message, attachedIds);
   promptBox.value = "";
@@ -1274,7 +1197,7 @@ get("compose").addEventListener("submit", (event) => {
     : message.startsWith("/agent")
       ? "Agent"
       : modes[workspaceMode].title;
-  requestReply("/api/chat", { message: task, attachments: attachedIds }, createAssistantTurn(modeLabel), !task.startsWith("/"));
+  requestReply("/api/chat", { message: task, attachments: attachedIds }, createAssistantTurn(modeLabel));
 });
 
 promptBox.addEventListener("keydown", (event) => {
@@ -1316,19 +1239,11 @@ promptBox.addEventListener("keydown", (event) => {
 
 get("stop").addEventListener("click", () => {
   request?.abort();
-  stopSpeech();
-});
-
-get("voice").addEventListener("click", () => {
-  speak = !speak;
-  get("voice").setAttribute("aria-pressed", String(speak));
-  if (!speak) stopSpeech();
 });
 
 async function resetConversation() {
   if (request) return;
   try {
-    stopSpeech();
     const response = await api("/api/reset", post({}));
     await readEvents(response, (event) => {
       if (event.event === "error") throw new Error(event.data);
@@ -1647,7 +1562,7 @@ function showMcpRunner(connection, tool) {
       get("mcp-dialog").close();
       chooseWorkspace("agent");
       addUserMessage("Run " + connection.name + " · " + tool.name);
-      requestReply("/api/chat", { message: command }, createAssistantTurn("Agent"), false);
+      requestReply("/api/chat", { message: command }, createAssistantTurn("Agent"));
     } catch (error) {
       get("mcp-status").textContent = error.message;
     }
@@ -1769,78 +1684,3 @@ Promise.all([refreshFiles(), loadSettings().catch(() => null)])
     setConnectionState("offline", "Session unavailable");
     get("request-status").textContent = error.message;
   });
-
-/* ---------------- Voice Dictation ---------------- */
-
-get("record").addEventListener("click", async () => {
-  if (recorder) {
-    if (recorder.state === "recording") recorder.stop();
-    return;
-  }
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    get("request-status").textContent = "Microphone recording is unavailable in this browser.";
-    return;
-  }
-  const button = get("record");
-  const label = get("record-label");
-  button.disabled = true;
-  let capture;
-  try {
-    stopSpeech();
-    capture = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
-    });
-    const chunks = [];
-    recorder = new MediaRecorder(capture);
-    recorder.addEventListener("dataavailable", (event) => {
-      if (event.data.size) chunks.push(event.data);
-    });
-    recorder.addEventListener("stop", async () => {
-      clearTimeout(recordTimer);
-      clearInterval(recordTick);
-      capture.getTracks().forEach((track) => track.stop());
-      const type = recorder.mimeType;
-      recorder = null;
-      label.textContent = "";
-      button.setAttribute("aria-pressed", "false");
-      button.disabled = true;
-      get("request-status").textContent = "Transcribing locally…";
-      try {
-        const response = await api("/api/transcribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: new Blob(chunks, { type })
-        });
-        const result = await response.json();
-        promptBox.value = [promptBox.value.trim(), result.text].filter(Boolean).join(" ");
-        resizePrompt();
-        promptBox.focus();
-        get("request-status").textContent = "";
-      } catch (error) {
-        get("request-status").textContent = error.message;
-      } finally {
-        button.disabled = false;
-      }
-    }, { once: true });
-
-    let seconds = 0;
-    recorder.start();
-    recordTimer = setTimeout(() => {
-      if (recorder?.state === "recording") recorder.stop();
-    }, 15000);
-    recordTick = setInterval(() => {
-      seconds++;
-      label.textContent = seconds + "s";
-    }, 1000);
-    label.textContent = "0s";
-    button.setAttribute("aria-pressed", "true");
-    get("request-status").textContent = "Listening…";
-  } catch (error) {
-    clearInterval(recordTick);
-    capture?.getTracks().forEach((track) => track.stop());
-    recorder = null;
-    get("request-status").textContent = "Microphone · " + error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
