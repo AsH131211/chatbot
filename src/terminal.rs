@@ -4,6 +4,53 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
+/// Explicit terminal syntax takes the entire remaining line, including quotes,
+/// pipelines and shell keywords. Leave prose requests to the tool planner.
+pub fn literal(input: &str) -> Option<&str> {
+    let lower = input.to_ascii_lowercase();
+    for prefix in [
+        "terminal:",
+        "shell:",
+        "run in terminal:",
+        "run in terminal ",
+        "run in the terminal ",
+        "execute in terminal ",
+        "run command ",
+        "execute command ",
+        "run ",
+        "execute ",
+    ] {
+        if !lower.starts_with(prefix) {
+            continue;
+        }
+        let mut command = input[prefix.len()..].trim();
+        let implicit = matches!(prefix, "run " | "execute ");
+        if implicit {
+            for suffix in [" in the terminal", " in terminal"] {
+                if command.to_ascii_lowercase().ends_with(suffix) {
+                    command = command[..command.len() - suffix.len()].trim_end();
+                    break;
+                }
+            }
+        }
+        if let Some(quoted) = command.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+            return Some(quoted);
+        }
+        if implicit {
+            let program = command.split_ascii_whitespace().next()?;
+            if !(program
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+                && std::path::Path::new("/usr/bin").join(program).is_file())
+            {
+                return None;
+            }
+        }
+        return Some(command);
+    }
+    None
+}
+
 pub async fn run(directory: &File, program: &str, args: &[&str]) -> Result<String> {
     if program.is_empty() || program.starts_with('-') {
         return Err("Expected a program name or path inside the sandbox".into());

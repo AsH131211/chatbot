@@ -14,9 +14,22 @@ impl Permissions {
         let mut entropy = [0; 8];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut entropy)?;
         let id = u64::from_ne_bytes(entropy) & ((1 << 52) - 1);
-        let description = action
-            .terminal_preview()
-            .unwrap_or_else(|| format!("{action:#?}"));
+        let description = match &action {
+            Action::WatchWindow(target) => format!(
+                "Stream the screen area occupied by {} to the local vision model until stopped? Overlays may also be visible. Press Esc to stop.",
+                target["class"]
+            ),
+            Action::Browser(task) => task.preview(),
+            Action::Desktop { step, identity } => step.preview(identity),
+            Action::Clipboard => "Read the text clipboard and display it in JARVIS?".into(),
+            Action::Copy { text } => format!("Replace your clipboard with {text:?}?"),
+            Action::Open { desktop_id } => format!("Launch {desktop_id:?}."),
+            Action::SetVolume { percent } => format!("Set volume to {percent}%."),
+            Action::Switch { workspace } => format!("Switch to workspace {workspace}."),
+            _ => action
+                .terminal_preview()
+                .unwrap_or_else(|| format!("{action:#?}")),
+        };
         self.pending = Some((id, Instant::now(), action));
         Ok((id, description))
     }

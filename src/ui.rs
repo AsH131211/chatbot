@@ -76,7 +76,9 @@ async fn request(input: String) -> Result<()> {
                     );
                 }
             }
-            Event::Activity { .. } | Event::ResearchProgress { .. } => {}
+            Event::Activity { title, .. } | Event::ResearchProgress { title, .. } => {
+                post(8, title, 0)
+            }
             Event::Confirmation { id, description } => post(3, description, id),
             Event::Error(error) => post(4, error, 0),
             Event::Done => return Ok(()),
@@ -119,6 +121,7 @@ fn submit(input: String) {
         task.abort();
     }
     if input == "/interrupt" {
+        post(8, "Stopped", 0);
         post(5, "", 0);
         return;
     }

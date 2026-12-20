@@ -29,6 +29,14 @@ fn read(file: &File) -> Result<String> {
     Ok(output)
 }
 
+pub fn read_document(path: &Path) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    open_regular(path)?
+        .take(crate::attachments::MAX_UPLOAD as u64 + 1)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
 pub fn read_text(path: &Path) -> Result<String> {
     read(&open_regular(path)?)
 }

@@ -3,15 +3,15 @@ set -euo pipefail
 
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 binary=${JARVIS_BIN:-"$project/target/release/jarvis"}
-mode=${1:-gui}
+mode=${1:-ui}
 export JARVIS_WORKSPACE_ROOT=${JARVIS_WORKSPACE_ROOT:-"$project"}
 
 if [[ "$mode" == "--help" || "$mode" == "-h" ]]; then
     cat <<'HELP'
-Usage: ./jarvis.sh [both|gui|capsule|cli|settings|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|status|mcp]
+Usage: ./jarvis.sh [ui|cli|settings|ask TEXT|terminal COMMAND|tool JSON|confirm ID|status|mcp]
 
-With no arguments, open the browser UI. Use ./jarvis.sh cli for a terminal
-prompt, or ./jarvis.sh both to open both interfaces.
+With no arguments, open the floating desktop assistant. Use ./jarvis.sh cli
+for the same assistant in a terminal.
 HELP
     exit 0
 fi
@@ -26,7 +26,7 @@ if [[ "$mode" == "mcp" ]]; then
 fi
 
 case "$mode" in
-    both|gui|capsule|cli|settings|ask|agent|web|terminal|tool|confirm|status|interrupt|cancel|forget|reload) ;;
+    ui|both|gui|capsule|cli|settings|ask|pilot|agent|web|terminal|tool|confirm|status|interrupt|cancel|forget|reload) ;;
     *) printf 'Unknown launcher mode: %s. See ./jarvis.sh --help.\n' "$mode" >&2; exit 2 ;;
 esac
 
@@ -64,7 +64,7 @@ case "$mode" in
         mkdir -p -- "$state_dir"
         nohup "$binary" ui </dev/null >>"$state_dir/ui.log" 2>&1 &
         ;;
-    gui) if (( $# )); then shift; fi; exec "$binary" ui "$@" ;;
+    gui|ui|capsule) exec "$binary" ui ;;
     cli) ;;
     *) exec "$binary" "$@" ;;
 esac

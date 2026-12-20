@@ -1,8 +1,10 @@
 mod agent;
 mod assistant;
 mod attachments;
+mod browser;
 mod config;
 mod context;
+mod desktop;
 mod diagnostics;
 mod files;
 mod inference;
@@ -15,7 +17,6 @@ mod research;
 mod terminal;
 mod tools;
 mod ui;
-mod web_ui;
 
 use std::io::Write;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -30,8 +31,8 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("ui");
-    if mode == "capsule" {
-        return ui::run(false);
+    if matches!(mode, "ui" | "capsule" | "settings") {
+        return ui::run(mode == "settings");
     }
     if mode == "config" {
         println!("{}", serde_json::to_string_pretty(&config::load()?)?);
@@ -39,7 +40,7 @@ fn run() -> Result<()> {
     }
     if mode == "--help" {
         println!(
-            "jarvis [ui|capsule|settings|serve|status|config|ask TEXT|agent TASK|web QUERY|terminal COMMAND|tool JSON|confirm ID|interrupt|cancel|forget|reload|mcp]"
+            "jarvis [ui|settings|serve|status|config|ask TEXT|terminal COMMAND|tool JSON|confirm ID|interrupt|cancel|forget|reload|mcp]"
         );
         return Ok(());
     }
@@ -50,16 +51,6 @@ fn run() -> Result<()> {
     runtime.block_on(async {
         if mode == "mcp" {
             return mcp::serve_stdio().await;
-        }
-        if matches!(mode, "ui" | "settings") {
-            return web_ui::launch(
-                args.get(1).is_some_and(|arg| arg == "--print-url"),
-                mode == "settings",
-            )
-            .await;
-        }
-        if mode == "webui-serve" {
-            return web_ui::serve().await;
         }
         if mode == "status" {
             ipc::check_socket().await?;
@@ -77,7 +68,7 @@ fn run() -> Result<()> {
         let rest = args[1..].join(" ");
         let input = match mode {
             "ask" if !rest.is_empty() => rest,
-            "tool" | "confirm" | "terminal" | "web" | "agent" if !rest.is_empty() => {
+            "tool" | "confirm" | "terminal" | "web" | "agent" | "pilot" if !rest.is_empty() => {
                 format!("/{mode} {rest}")
             }
             "interrupt" | "cancel" | "forget" | "reload" => format!("/{mode}"),

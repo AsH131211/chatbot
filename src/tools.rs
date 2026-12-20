@@ -69,6 +69,41 @@ pub async fn run_command(
     Ok(output)
 }
 
+// GUI processes may keep inherited pipes open for their entire lifetime.
+// Wait for the launcher only, without attaching the new app to our output.
+pub async fn launch(program: &str, args: &[&str]) -> Result<()> {
+    let status = tokio::time::timeout(
+        Duration::from_secs(15),
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await??;
+    if !status.success() {
+        return Err(format!("{program} could not launch the application ({status})").into());
+    }
+    Ok(())
+}
+
+pub async fn launch_app(desktop_id: &str, uri: Option<&reqwest::Url>) -> Result<()> {
+    if !desktop_id.ends_with(".desktop")
+        || !desktop_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || desktop_id.starts_with('-')
+    {
+        return Err("Expected a desktop entry ID such as org.gnome.Nautilus.desktop".into());
+    }
+    match uri {
+        Some(url) => launch("gtk-launch", &[desktop_id, url.as_str()]).await,
+        None => launch("gtk-launch", &[desktop_id]).await,
+    }
+}
+
 pub async fn command(program: &str, args: &[&str]) -> Result<String> {
     let bytes = run(program, args, None, 32 * 1024).await?;
     Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
@@ -86,6 +121,15 @@ pub async fn processes() -> Result<String> {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    #[serde(skip)]
+    WatchWindow(serde_json::Value),
+    #[serde(skip)]
+    Browser(crate::browser::Request),
+    #[serde(skip)]
+    Desktop {
+        step: crate::desktop::Step,
+        identity: Option<serde_json::Value>,
+    },
     Conversation,
     System,
     Windows,
@@ -258,6 +302,10 @@ impl Action {
         screen_cache: &crate::context::SharedScreen,
     ) -> Result<String> {
         match self {
+            Self::WatchWindow(_) | Self::Browser(_) => {
+                Err("Browser actions require the assistant session".into())
+            }
+            Self::Desktop { step, identity } => step.execute(identity).await,
             Self::Conversation => Err("No tool selected".into()),
             Self::System => {
                 let (available, total) = crate::diagnostics::memory()?;
@@ -273,7 +321,28 @@ impl Action {
                         .join("  ")
                 ))
             }
-            Self::Windows => command("hyprctl", &["-j", "clients"]).await,
+            Self::Windows => {
+                let windows: Vec<serde_json::Value> = serde_json::from_slice(
+                    &run("hyprctl", &["-j", "clients"], None, 1024 * 1024).await?,
+                )?;
+                let rows: Vec<_> = windows
+                    .iter()
+                    .filter(|w| w["mapped"] == true)
+                    .map(|w| {
+                        format!(
+                            "{} · {} · workspace {}",
+                            w["class"].as_str().unwrap_or("App"),
+                            w["title"].as_str().unwrap_or("Untitled"),
+                            w["workspace"]["name"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect();
+                Ok(if rows.is_empty() {
+                    "No open windows.".into()
+                } else {
+                    rows.join("\n")
+                })
+            }
             Self::Workspaces => command("hyprctl", &["-j", "workspaces"]).await,
             Self::Displays => command("hyprctl", &["-j", "monitors"]).await,
             Self::Volume => command("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).await,
@@ -368,20 +437,26 @@ impl Action {
                     })?;
                 Ok(format!("Saved PNG to {path:?}"))
             }
+            Self::Read { path }
+                if path.to_ascii_lowercase().ends_with(".pdf")
+                    || path.to_ascii_lowercase().ends_with(".docx") =>
+            {
+                let name = std::path::Path::new(&path);
+                let bytes = crate::files::Workspace::configured(config)?
+                    .with_file(name, crate::files::read_document)?;
+                Ok(crate::attachments::upload(
+                    name.file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or("Missing filename")?,
+                    bytes,
+                )
+                .await?
+                .text)
+            }
             Self::Read { path } => crate::files::Workspace::configured(config)?
                 .with_file(std::path::Path::new(&path), crate::files::read_text),
             Self::Open { desktop_id } => {
-                if !desktop_id.ends_with(".desktop")
-                    || !desktop_id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                    || desktop_id.starts_with('-')
-                {
-                    return Err(
-                        "Expected a desktop entry ID such as org.gnome.Nautilus.desktop".into(),
-                    );
-                }
-                command("gtk-launch", &[&desktop_id]).await?;
+                launch_app(&desktop_id, None).await?;
                 Ok(format!("Opened {desktop_id}"))
             }
             Self::Switch { workspace } if (1..=1000).contains(&workspace) => {

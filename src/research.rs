@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub mod container;
 mod content;
+pub(crate) use content::public_url;
 mod decision;
 mod engine;
 mod provider;

@@ -159,6 +159,10 @@ fn completion(request: Value) -> Response {
             }}]}}]})).into_response();
         }
         return StatusCode::BAD_REQUEST.into_response();
+    } else if system.starts_with("Translate only explicit requests") {
+        assert_eq!(user, "Lower my sound to a quarter, then pause playback");
+        assert!(request["response_format"]["schema"]["properties"]["steps"].is_object());
+        vec![json!({"steps":[{"op":"volume","text":"25"},{"op":"pause"}]}).to_string()]
     } else if system.starts_with("You are JARVIS in Agent mode") {
         assert!(system.contains("asks in plain language"));
         let context: Value = serde_json::from_str(user).unwrap();
@@ -663,5 +667,138 @@ async fn uncertain_local_answer_retries_on_the_web_and_uses_fallback_engine() ->
     let events = turn(&mut offline, question).await?;
     assert_eq!(answer(&events), "A plain response.");
     assert_eq!(harness.queries().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pilot_uses_model_and_cancellation_discards_the_entire_plan() -> Result<()> {
+    let harness = Harness::start(Reply::Empty).await?;
+    let mut assistant = Assistant::new(harness.config.clone())?;
+    let events = turn(
+        &mut assistant,
+        "Lower my sound to a quarter, then pause playback",
+    )
+    .await?;
+    let Some(Event::Confirmation { id, description }) = events.last() else {
+        panic!("No proposal")
+    };
+    assert!(description.contains("25%"));
+    assert_eq!(assistant.pending_pilot.as_ref().unwrap().1.len(), 1);
+    turn(&mut assistant, "/cancel").await?;
+    assert!(assistant.pending_pilot.is_none());
+    assert!(
+        turn(&mut assistant, &format!("/confirm {id}"))
+            .await
+            .is_err()
+    );
+    assert!(harness.queries().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pilot_advances_only_after_approval_and_cannot_replay_steps() -> Result<()> {
+    let mut assistant = Assistant::new(Config::default())?;
+    // Timers are local and the runtime ends before the notification fires.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let plan: crate::desktop::Plan =
+        serde_json::from_value(json!([{"op":"timer","text":"3600","label":"one"},{"op":"mute"}]))?;
+    assistant
+        .next_step(plan.into_iter().map(Step::Desktop).collect(), &tx)
+        .await?;
+    let Some(Event::Confirmation { id, .. }) = rx.recv().await else {
+        panic!("No proposal")
+    };
+    let events = turn(&mut assistant, &format!("/confirm {id}")).await?;
+    assert!(matches!(
+        events.as_slice(),
+        [Event::Card(_), Event::Confirmation { .. }]
+    ));
+    assert!(
+        turn(&mut assistant, &format!("/confirm {id}"))
+            .await
+            .is_err()
+    );
+    turn(&mut assistant, "/cancel").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plain_prompt_combines_browsing_and_desktop_without_navigating_before_approval()
+-> Result<()> {
+    let mut assistant = Assistant::new(Config::default())?;
+    let events = turn(
+        &mut assistant,
+        "Open browser and search for Rust then open the first result and summarize it then mute",
+    )
+    .await?;
+    let [Event::Confirmation { id, description }] = events.as_slice() else {
+        panic!("Expected one approval")
+    };
+    assert!(description.contains("duckduckgo.com/?q=Rust"));
+    let steps = &assistant.pending_pilot.as_ref().unwrap().1;
+    assert!(matches!(
+        steps[0],
+        Step::Browser(crate::browser::Task::Follow {
+            index: 1,
+            summarize: true
+        })
+    ));
+    assert!(matches!(steps[1], Step::Desktop(_)));
+    turn(&mut assistant, "/cancel").await?;
+    assert!(
+        turn(&mut assistant, &format!("/confirm {id}"))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_prompts_preserve_shell_syntax_and_respect_disabled_tools() -> Result<()> {
+    let mut config = Config {
+        workspace_root: Some(std::env::current_dir()?),
+        ..Config::default()
+    };
+    let mut assistant = Assistant::new(config.clone())?;
+    let script = "printf 'Mixed Case then open Calculator' | wc -c";
+    let events = turn(&mut assistant, &format!("terminal: {script}")).await?;
+    let [Event::Confirmation { id, description }] = events.as_slice() else {
+        panic!("Expected only an approval")
+    };
+    assert!(description.ends_with(script));
+    assert!(description.contains("read-only"));
+    turn(&mut assistant, "/cancel").await?;
+    assert!(
+        turn(&mut assistant, &format!("/confirm {id}"))
+            .await
+            .is_err()
+    );
+    config.agent_tools.retain(|name| name != "run_terminal");
+    let mut disabled = Assistant::new(config)?;
+    assert!(
+        turn(&mut disabled, "Open Terminal and run pwd")
+            .await
+            .is_err()
+    );
+    assert!(disabled.pending_pilot.is_none());
+    Ok(())
+}
+
+#[test]
+fn app_and_terminal_steps_are_separate() -> Result<()> {
+    for terminal in ["Terminal", "my terminal", "my preferred terminal"] {
+        let steps = instructions(&format!("Open {terminal} and run cat Note.txt"))?.unwrap();
+        assert!(matches!(&steps[0], Step::Desktop(_)));
+        assert!(matches!(&steps[1],Step::Terminal(c) if c=="cat Note.txt"));
+        assert_eq!(steps.len(), 2);
+    }
+    assert!(instructions("Explain how to open Terminal")?.is_none());
+    let search = instructions("search for install and run git")?.unwrap();
+    assert!(matches!(&search[0], Step::Browser(_)));
+    assert_eq!(search.len(), 1);
+    let fill = instructions("fill Search in Editor with Test and run pwd")?.unwrap();
+    assert_eq!(fill.len(), 1);
+    assert!(instructions("terminal:").is_err());
+    assert!(instructions("Open Downloads then close Calculator")?.is_some());
     Ok(())
 }
